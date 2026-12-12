@@ -70,6 +70,10 @@ test('落点记忆存像素 + 视口尺寸，v2 只作兼容来源', () => {
   assert.match(injectSource, /pos\.left \+ ',' \+ pos\.top \+ ',' \+ pos\.vw \+ ',' \+ pos\.vh/, '落盘带视口尺寸');
   assert.match(injectSource, /localStorage\.removeItem\(USAGE_POP_POS_LEGACY_KEY\)/, '读到旧格式后迁移并清掉 v2');
   assert.match(injectSource, /if \(conversationUsage\.posLoaded\) return conversationUsage\.pos;/, '位置只从 localStorage 读一次');
+  assert.match(injectSource, /pos\.vw \+ ',' \+ pos\.vh \+ ',' \+ pos\.origin/, '新落点额外记来源，重启后不再按旧规则重判');
+  assert.match(injectSource, /parts\[4\] !== 'user'/, '第五段不是 user 的记录不按用户落点处理');
+  assert.match(injectSource, /if \(!legacy && hasView && !\(parts\.length >= 5 && parts\[4\] !== 'user'\)\) origin = 'user'/, '四段 v3 记录来自拖动落盘，按用户落点处理');
+  assert.match(injectSource, /if \(!hasView\) \{[\s\S]{0,220}localStorage\.setItem\(USAGE_POP_POS_KEY/, '只升级缺视口尺寸的旧记录，写回时不丢来源');
 });
 
 test('夹紧只作用于渲染，不回写基准；内容上移也不落盘', () => {
@@ -78,12 +82,62 @@ test('夹紧只作用于渲染，不回写基准；内容上移也不落盘', ()
   assert.match(position, /var dragged = clampUsagePopover\(base\.left, base\.top, width, height\);/, '夹紧只吃基准');
   assert.doesNotMatch(position, /conversationUsage\.pos\s*=/, '定位过程绝不能改写基准');
   assert.doesNotMatch(position, /localStorage\.setItem/, '重定位不写存储，避免把临时夹紧当真位置');
-  assert.match(position, /popover\.style\.maxHeight = Math\.max\(0, Math\.floor\(window\.innerHeight - dragged\.top - 8\)\) \+ 'px';/,
+  assert.match(position, /maxHeight: Math\.max\(0, Math\.floor\(window\.innerHeight - dragged\.top - 8\)\)/,
     '高度每次按当前视口重算，缩小时不裁、放大后能长回来');
 
   const keep = pick('function keepUsagePopoverInView() {', 'function wireUsagePopoverDrag(');
   assert.doesNotMatch(keep, /localStorage\.setItem/, '内容变长引起的上移只是临时修正，写盘会让小窗越调越靠上');
   assert.match(keep, /if \(conversationUsage\.dragLeft !== null\) conversationUsage\.dragTop = top;/, '只改渲染缓存');
+});
+
+// 位置异常的两条真实触发路径：
+//  1) 「压住正文」校验吃的是当前会话矩形与当前面板高度，开合设置/切会话都会改变判定结果，
+//     旧代码每次重定位都重判，窗口就在记忆位与停靠位之间来回跳；
+//  2) 没有记忆落点时每次都按当前会话矩形重新停靠，新建会话（正文为空）会换一个落点。
+test('旧落点只校验一次，开合设置或切会话不会让窗口弹回停靠位', () => {
+  const position = pick('function positionUsagePopover() {', 'function keepUsagePopoverInView()');
+  assert.match(position, /!conversationUsage\.posChecked &&\s*!\(conversationUsage\.pos && conversationUsage\.pos\.origin\)/,
+    '只有无来源的旧落点才进入压正文校验');
+  assert.match(position, /conversationUsage\.posChecked = true;/, '校验过就记在内存里，同一次运行不再重判');
+  const check = pick('if (base && !conversationUsage.userPlaced && !conversationUsage.posChecked', 'if (base) {');
+  assert.match(check, /usagePopoverCoversContent\(base\.left, base\.top, width, height\)/, '判定输入只用当前这一次的快照');
+  assert.doesNotMatch(check, /setConfigMode|configuring/, '设置模式高度不参与落点判定');
+  assert.match(check, /conversationUsage\.posRejected = true;/, '判否只影响本次运行');
+  assert.match(position, /if \(base && conversationUsage\.posRejected\) base = null;/, '判否后每拍都跳过旧落点，不再回跳');
+  assert.match(injectSource, /posRejected: false,/, '判否标记要有初始值');
+  const save = pick('function saveUsagePopoverPos(', 'function clearUsagePopoverPos() {');
+  assert.match(save, /conversationUsage\.posRejected = false;/, '用户重新摆过就解除判否');
+  const clear = pick('function clearUsagePopoverPos() {', 'function ensureUsagePopoverPos() {');
+  assert.match(clear, /conversationUsage\.posRejected = false;/, '双击复位同样解除判否');
+});
+
+test('切会话或新建会话沿用当前停靠位，同一视口内不重新停靠', () => {
+  const position = pick('function positionUsagePopover() {', 'function keepUsagePopoverInView()');
+  assert.match(position, /var frozen = conversationUsage\.dockPlacement;/, '先读本次打开已经算出的停靠位');
+  assert.match(position, /if \(usagePlacementInView\(frozen, view\)\) \{\s*applyUsagePopoverPlacement\(frozen\);/, '视口没变就原样复用');
+  const freezeIndex = position.indexOf('if (usagePlacementInView(frozen, view))');
+  const dockIndex = position.indexOf('var dock = usageDockRect(width) || usageCornerRect(width);');
+  assert.ok(freezeIndex > 0 && dockIndex > freezeIndex, '复用必须排在重新停靠之前');
+  assert.match(position, /rememberUsageDockPlacement\(\{[\s\S]{0,200}bottom: dock\.bottom/, '首次停靠才记录落点');
+  assert.match(injectSource, /dockPlacement: null,/, '停靠缓存只放内存，跨启动仍按当前布局停靠');
+  const clear = pick('function clearUsagePopoverPos() {', 'function ensureUsagePopoverPos() {');
+  assert.match(clear, /conversationUsage\.dockPlacement = null;/, '双击复位后重新停靠');
+  const save = pick('function saveUsagePopoverPos(', 'function clearUsagePopoverPos() {');
+  assert.match(save, /conversationUsage\.dockPlacement = null;/, '用户落点优先，停靠缓存作废');
+});
+
+test('开合设置只改布局，不重定位小窗', () => {
+  const wire = pick('function wireUsageConfigMode(', '拖拽统一用 fixed 幽灵节点');
+  const setMode = pick('var setMode = function (on) {', 'conversationUsage.setConfigMode = setMode;');
+  assert.doesNotMatch(setMode, /positionUsagePopover/, '设置模式开关不碰位置');
+  assert.doesNotMatch(setMode, /dockPlacement/, '设置模式开关不碰停靠缓存');
+  assert.match(wire, /applyUsageLayout\(\);/, '只应用布局与显隐');
+});
+
+test('内容顶出视口后的上移写回停靠缓存，不会下一次重定位被拉回', () => {
+  const keep = pick('function keepUsagePopoverInView() {', 'function wireUsagePopoverDrag(');
+  assert.match(keep, /if \(frozen && frozen\.top == null\) \{/, '只处理贴底锚点');
+  assert.match(keep, /conversationUsage\.dockPlacement = \{[\s\S]{0,200}top: top,/, '改成上移后的固定位置');
 });
 
 test('松手、调宽都记新落点，双击清空回到贴边', () => {
@@ -243,4 +297,161 @@ test('样式面板生命周期接线：切换不收起、闲置才收、收起�
   assert.match(wire, /sliderConfig\.contains\(event\.target\)\) return;[\s\S]{0,400}hideUsageSliderConfig\(\);/, '点页面空白处仍照旧收起，不影响页面本身操作');
   assert.match(wire, /conversationUsage\.configuring && usageSettingsContains\(event\.target\)\) return;/, '设置模式下小窗内的任何操作（拖模块、拖瓦片、拖窗口、点滑条）都不在按下时收起面板');
   assert.match(open, /conversationUsage\.configuring &&\s*\(conversationUsage\.interacting \|\|/, '设置模式下拖动模块、瓦片或窗口期间不按「已离开面板」收尾');
+});
+
+// ── 位置异常的回归用例 ─────────────────────────────────────────────
+// 真正跑 positionUsagePopover：用桩替换落点来源与停靠矩形，验证「同一视口内
+// 只停靠一次」「用户落点不受内容高度影响」「旧落点只判一次且判否就清掉」。
+const placementSource = [
+  pick('function usageNumber(value) {', 'function formatUsageTokens('),
+  pick('function clampUsagePopover(', 'function usageViewportSize()'),
+  pick('function usageViewportSize() {', 'function positionUsagePopover() {'),
+  pick('function positionUsagePopover() {', 'function keepUsagePopoverInView()'),
+].join('\n');
+
+function positionBox(options) {
+  const state = { base: null, dock: null, corner: null, overlay: null, covers: false, cleared: 0 };
+  const box = {
+    window: { innerWidth: options.vw || 1440, innerHeight: options.vh || 900 },
+    conversationUsage: {
+      popover: { hidden: false, offsetHeight: options.height || 360, style: {} },
+      launcher: {
+        parentNode: {},
+        getBoundingClientRect: () => ({ left: 1200, top: 800, right: 1240, bottom: 840, width: 40, height: 40 }),
+      },
+      pos: options.pos || null,
+      posLoaded: true,
+      posChecked: false,
+      userPlaced: !!options.userPlaced,
+      dockPlacement: null,
+      dragLeft: null,
+      dragTop: null,
+      interacting: false,
+    },
+    state,
+    usagePopoverWidth: () => 300,
+    scaledUsagePopoverPos: () => state.base,
+    usagePopoverCoversContent: () => state.covers,
+    usageDockRect: () => state.dock,
+    usageCornerRect: () => state.corner,
+    usageOverlayRect: () => state.overlay,
+    usageToolbarHost: () => null,
+    clearUsagePopoverPos: () => {
+      state.cleared++;
+      state.base = null;
+      box.conversationUsage.pos = null;
+      box.conversationUsage.dragLeft = null;
+      box.conversationUsage.dragTop = null;
+      box.conversationUsage.dockPlacement = null;
+    },
+  };
+  vm.createContext(box);
+  vm.runInContext(placementSource + '\nthis.position = positionUsagePopover;', box);
+  return box;
+}
+
+test('新建或切换会话沿用首次停靠位，同一视口内不按新正文矩形重算', () => {
+  const box = positionBox({ vw: 1440, vh: 900 });
+  box.state.dock = { left: 1241, width: 187, bottom: 100, maxHeight: 700 };
+  box.position();
+  const style = box.conversationUsage.popover.style;
+  assert.strictEqual(style.left, '1241px');
+  assert.strictEqual(style.top, 'auto');
+  assert.strictEqual(style.bottom, '100px');
+  assert.strictEqual(box.conversationUsage.dockPlacement.left, 1241, '首次停靠记下落点');
+
+  // 新建会话：正文为空，正文右缘退回输入区，重算会换一个 left；有缓存必须原地不动。
+  box.state.dock = { left: 900, width: 300, bottom: 100, maxHeight: 700 };
+  box.position();
+  assert.strictEqual(style.left, '1241px', '切会话沿用当前停靠位');
+  assert.strictEqual(box.conversationUsage.dockPlacement.left, 1241, '缓存不被新矩形覆盖');
+
+  // 视口变化后才重新停靠。
+  box.window.innerWidth = 1000;
+  box.window.innerHeight = 700;
+  box.position();
+  assert.strictEqual(style.left, '900px', '视口变化后按新布局重新停靠');
+  assert.strictEqual(box.conversationUsage.dockPlacement.vw, 1000);
+});
+
+test('用户落点不受会话切换与设置面板高度影响，不再重判压正文', () => {
+  const box = positionBox({ vw: 1440, vh: 900, pos: { left: 900, top: 300, vw: 1440, vh: 900, origin: 'user' } });
+  box.state.base = { left: 900, top: 300 };
+  box.state.dock = { left: 1241, width: 187, bottom: 100, maxHeight: 700 };
+  box.position();
+  const style = box.conversationUsage.popover.style;
+  assert.strictEqual(style.left, '900px');
+  assert.strictEqual(style.top, '300px');
+
+  // 开合设置把面板撑高；旧规则会在这里判成「压住正文」把窗口弹到停靠位。
+  box.conversationUsage.popover.offsetHeight = 520;
+  box.state.covers = true;
+  box.position();
+  assert.strictEqual(style.left, '900px', '用户落点不能被重新判否');
+  assert.strictEqual(style.top, '300px');
+  assert.strictEqual(box.state.cleared, 0, '用户落点不能被清掉');
+});
+
+test('无来源的旧落点只判一次，判否后本次运行不再使用，也不会下一拍跳回来', () => {
+  const box = positionBox({ vw: 1440, vh: 900, pos: { left: 700, top: 600, vw: 1440, vh: 900, origin: '' } });
+  box.state.base = { left: 700, top: 600 };
+  box.state.dock = { left: 1241, width: 187, bottom: 100, maxHeight: 700 };
+  box.state.covers = true;
+  box.position();
+  const style = box.conversationUsage.popover.style;
+  assert.strictEqual(style.left, '1241px', '压正文的旧落点回到停靠位');
+  assert.strictEqual(box.conversationUsage.posRejected, true, '判否标记只影响本次运行');
+  assert.strictEqual(box.state.cleared, 0, '记录留在存储里，不能因为一次内容变高就永久删掉');
+
+  // 内容变矮/换了会话，判定可能翻成「不压」：校验只做一次，位置不能再跳。
+  box.state.covers = false;
+  box.conversationUsage.popover.offsetHeight = 300;
+  box.position();
+  assert.strictEqual(style.left, '1241px', '不会跳回旧落点');
+  assert.strictEqual(box.conversationUsage.posChecked, true, '只判一次');
+});
+
+test('落点记录带来源，读回时不把新记录的来源写丢', () => {
+  const store = new Map([['wbs-usage-pop-pos-v2', '10,20'], ['wbs-usage-pop-pos-v3', null]]);
+  const writes = [];
+  const box = {
+    window: { innerWidth: 1707, innerHeight: 912 },
+    conversationUsage: { pos: null, posLoaded: false, dockPlacement: { left: 1 } },
+    localStorage: {
+      getItem: (key) => (store.get(key) == null ? null : store.get(key)),
+      setItem: (key, value) => { writes.push([key, value]); store.set(key, value); },
+      removeItem: (key) => { store.delete(key); },
+    },
+    USAGE_POP_POS_KEY: 'wbs-usage-pop-pos-v3',
+    USAGE_POP_POS_LEGACY_KEY: 'wbs-usage-pop-pos-v2',
+  };
+  const source = [
+    pick('function usageNumber(value) {', 'function formatUsageTokens('),
+    pick('function saveUsagePopoverPos(', 'function clampUsagePopover('),
+  ].join('\n');
+  vm.createContext(box);
+  vm.runInContext(source + '\nthis.save = saveUsagePopoverPos; this.ensure = ensureUsagePopoverPos; this.clear = clearUsagePopoverPos;', box);
+
+  // v2 迁移：只补视口尺寸，来源留空（下次启动继续做一次压正文校验）。
+  const migrated = box.ensure();
+  assert.deepStrictEqual({ left: migrated.left, top: migrated.top, origin: migrated.origin }, { left: 10, top: 20, origin: '' });
+  assert.strictEqual(store.get('wbs-usage-pop-pos-v3'), '10,20,1707,912');
+  assert.strictEqual(store.has('wbs-usage-pop-pos-v2'), false);
+
+  // 新记录带 user：再读一次不能把它改回四段。
+  box.conversationUsage.posLoaded = false;
+  box.save(900, 300);
+  assert.strictEqual(store.get('wbs-usage-pop-pos-v3'), '900,300,1707,912,user');
+  assert.strictEqual(box.conversationUsage.dockPlacement, null, '用户落点接管后停靠缓存作废');
+  box.conversationUsage.posLoaded = false;
+  const kept = box.ensure();
+  assert.strictEqual(kept.origin, 'user');
+  assert.ok(!writes.some(([, value]) => value === '900,300,1707,912'), '读回不能丢掉来源标记');
+
+  // 四段 v3（旧版本拖动/调宽写的）也按用户落点处理：升级后不再被反复判否。
+  store.set('wbs-usage-pop-pos-v3', '500,200,1707,912');
+  box.conversationUsage.posLoaded = false;
+  const oldV3 = box.ensure();
+  assert.strictEqual(oldV3.origin, 'user', '四段 v3 记录来自拖动落盘');
+  assert.strictEqual(store.get('wbs-usage-pop-pos-v3'), '500,200,1707,912', '不必改写存储');
 });

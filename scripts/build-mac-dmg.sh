@@ -218,6 +218,7 @@ chmod 644 "$APP/Contents/Resources/scripts/session-db.js" \
   "$APP/Contents/Resources/scripts/credit-request-usage.js" \
   "$APP/Contents/Resources/scripts/credit-history-sync.js" \
   "$APP/Contents/Resources/scripts/credit-usage-store.js" \
+  "$APP/Contents/Resources/scripts/session-owner-ledger.js" \
   "$APP/Contents/Resources/scripts/credit-rotation.js" \
   "$APP/Contents/Resources/scripts/token-stats.js" \
   "$APP/Contents/Resources/scripts/atomic-file-write.js" \

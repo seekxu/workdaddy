@@ -233,6 +233,7 @@ const { createCreditHistorySync, historyRange } = require('./credit-history-sync
 const { createCreditUsageStore } = require('./credit-usage-store.js');
 const { createCodeBuddyRateLimitLogWatcher, RATE_LIMIT_REASON_CODE } = require('./codebuddy-rate-limit-log.js');
 const { scanTokenStatsCached, tokenStatsCacheReady, MAX_CACHE_DAYS: TOKEN_STATS_MAX_DAYS } = require('./token-stats.js');
+const { planBackupPeriods } = require('./session-owner-ledger.js');
 const { classifyCheckinResult, checkinEndpointsForToken, resolveCheckinIdentity } = require('./checkin-result.js');
 const {
   DAY_MS: TOKEN_REFRESH_DAY_MS,
@@ -10903,6 +10904,7 @@ async function migrateCodeBuddyPoolOwnership(target, reason = 'shared-pool') {
     .filter((row) => row.id && String(row.user_id || '') !== target)
     .map((row) => String(row.id));
   if (!ids.length) return { sessions: 0, spaces: 0, events: 0, spaceDedupe: null };
+  const transferAt = Date.now();
   // 分批走 UPDATE：CODEBUDDY_SESSIONS.run 每次都会重建视图并 diff，
   // 一批太大时 diff 与文件搬移都更慢，也更难在失败时定位。
   let moved = 0;
@@ -10916,6 +10918,7 @@ async function migrateCodeBuddyPoolOwnership(target, reason = 'shared-pool') {
     if (Number.isFinite(changed)) moved += changed; else moved += chunk.length;
   }
   if (moved) log(`[${reason}] 会话归属迁移 -> ${target.slice(0, 8)} sessions=${moved}`);
+  await recordSessionOwnershipTransfer(before, target, transferAt, reason);
   // CodeDaddy 没有 workbuddy.db 的 spaces / session_model_switch_events 两张表，
   // 工作区去重交给客户端自己的 catalog（workspace_key 由它维护）。
   return { sessions: moved, spaces: 0, events: 0, spaceDedupe: null };
@@ -10934,6 +10937,7 @@ async function migrateSharedPoolOwnership(targetUid, reason = 'shared-pool') {
     [target]
   );
   const eventMoves = Number(eventRows[0] && eventRows[0].n) || 0;
+  const transferAt = Date.now();
   // 三张表的 user_id 必须在同一个事务里改完：逐条 UPDATE 时中途失败会让归属
   // 只迁了一半（例如 sessions 已归新账号、automations 还挂在旧账号上）。
   const statements = [];
@@ -10954,6 +10958,7 @@ async function migrateSharedPoolOwnership(targetUid, reason = 'shared-pool') {
     // spaces.user_id 已经改成新账号：旧的按账号过滤的索引必须立刻作废。
     invalidateSpaceIndexCache();
   }
+  if (sessionMoves) await recordSessionOwnershipTransfer(before, target, transferAt, reason);
   adoptAutoCopySessions(DATA_DIR, target, ids);
   if (ids.length) {
     // 索引库里的账号标签也要跟着迁移，否则搜索结果会显示旧账号。
@@ -15596,6 +15601,138 @@ async function listDailyUsage(accounts, date = todayStr()) {
   return CREDIT_USAGE_STORE.listDailyUsage(list.map((account) => account.uid), date);
 }
 
+// 归属改写之后必须把「改写前属于谁」落进归属时间段表：token 用量按记录时间戳
+// 查当时的账号，缺了这段历史就只能算到迁移目标头上。
+// 只在数据库写入成功之后调用，失败也不回滚迁移本身（缺段等于沿用旧口径）。
+async function recordSessionOwnershipTransfer(rows, targetUid, at, reason) {
+  const list = (Array.isArray(rows) ? rows : [])
+    .map((row) => ({ id: String(row && row.id || ''), uid: String(row && (row.uid || row.user_id) || '') }))
+    .filter((row) => row.id && row.uid && row.uid !== targetUid);
+  if (!list.length) return;
+  try {
+    const result = await CREDIT_USAGE_STORE.recordOwnershipTransfer({ rows: list, targetUid, at });
+    if (result && result.closed) log(`[${reason}] 会话归属时间段已记录 sessions=${result.closed}`);
+  } catch (error) {
+    log(`[${reason}] 会话归属时间段记录失败: ${String(error && error.message || error).slice(0, 160)}`);
+  }
+}
+
+// 旧版本的共享池迁移直接改写 sessions.user_id，历史归属在客户端库里只剩
+// 「共享池备份」这一份证据。启动时读一次备份，把「备份之前归旧账号、备份之后
+// 归当前账号」落成归属段，让修复前迁移过的历史用量回到原账号，而不是永久
+// 留在未归属里。只补完全没有归属段的会话：有段说明迁移已经记过账，不能拿
+// 备份覆盖更新的证据。备份不存在、打不开或时间无效时安静跳过。
+let ownerPeriodsBootstrapPromise = null;
+function ensureOwnerPeriodsBootstrap() {
+  if (!ownerPeriodsBootstrapPromise) ownerPeriodsBootstrapPromise = bootstrapOwnerPeriodsFromBackup();
+  return ownerPeriodsBootstrapPromise;
+}
+
+async function bootstrapOwnerPeriodsFromBackup() {
+  try {
+    const dbFileName = sharedPoolDbFileName();
+    const info = readSharedPoolBackupInfo(DATA_DIR, '', dbFileName);
+    if (!info || !info.exists || !info.dir) return { sessions: 0, points: 0 };
+    let at = info.createdAt ? Date.parse(info.createdAt) : NaN;
+    if (!Number.isSafeInteger(at) || at <= 0) {
+      try { at = Math.round(fs.statSync(path.join(info.dir, dbFileName)).mtimeMs); } catch (_) { return { sessions: 0, points: 0 }; }
+    }
+    if (!Number.isSafeInteger(at) || at <= 0) return { sessions: 0, points: 0 };
+    let sqlite = null;
+    try { sqlite = require('node:sqlite'); } catch (_) { sqlite = null; }
+    if (!sqlite || typeof sqlite.DatabaseSync !== 'function') return { sessions: 0, points: 0 };
+    let backupRows = [];
+    let db = null;
+    try {
+      db = new sqlite.DatabaseSync(path.join(info.dir, dbFileName), { readOnly: true });
+      backupRows = db.prepare('SELECT id, user_id FROM sessions;').all();
+    } catch (error) {
+      log('[owner-periods] 读取共享池备份失败，跳过历史归属恢复: ' + String(error && error.message || error).slice(0, 160));
+      return { sessions: 0, points: 0 };
+    } finally {
+      try { if (db) db.close(); } catch (_) {}
+    }
+    if (!backupRows.length) return { sessions: 0, points: 0 };
+    const currentRows = await sqliteQuery('SELECT id, user_id FROM sessions;');
+    const currentOwners = new Map(currentRows.map((row) => [String(row.id || ''), String(row.user_id || '')]));
+    const existing = await CREDIT_USAGE_STORE.listOwnerPeriods();
+    const plan = planBackupPeriods({
+      rows: backupRows.map((row) => ({ id: row.id, uid: row.user_id })),
+      currentOwners,
+      existing,
+      at,
+    });
+    if (!plan.length) return { sessions: 0, points: 0 };
+    const points = await CREDIT_USAGE_STORE.saveOwnerPeriods(plan);
+    const sessions = new Set(plan.map((item) => item.sessionId)).size;
+    log(`[owner-periods] 已按共享池备份恢复历史归属 sessions=${sessions} points=${points} backupAt=${new Date(at).toISOString()}`);
+    return { sessions, points };
+  } catch (error) {
+    log('[owner-periods] 历史归属恢复失败: ' + String(error && error.message || error).slice(0, 160));
+    return { sessions: 0, points: 0 };
+  }
+}
+
+// token 统计读归属时间段：只认「迁移前登记过」的段。
+// 不能用当前 sessions.user_id 给历史会话补段——那等于把今天的所有者永久
+// 钉到过去，正是「全部用量算到一个账号」的成因。
+async function tokenOwnerPeriods() {
+  try {
+    return await CREDIT_USAGE_STORE.listOwnerPeriods();
+  } catch (error) {
+    log('[token-stats] 读取会话归属时间段失败: ' + String(error && error.message || error).slice(0, 160));
+    return null;
+  }
+}
+
+// 请求级归属：积分记录里每笔请求都带着当时的账号，切号改写 sessions.user_id
+// 也不会动它，因此这是最可靠的一层证据。表随使用增长（每条请求一行），读结果
+// 缓存一分钟；失败时沿用上一份，宁可晚一分钟也不让归属瞬间掉光。
+const TOKEN_REQUEST_OWNERS_TTL_MS = 60 * 1000;
+let tokenRequestOwnersCache = { at: 0, map: null, reading: null };
+async function tokenRequestOwners() {
+  const now = Date.now();
+  if (tokenRequestOwnersCache.map && now - tokenRequestOwnersCache.at < TOKEN_REQUEST_OWNERS_TTL_MS) {
+    return tokenRequestOwnersCache.map;
+  }
+  if (tokenRequestOwnersCache.reading) return tokenRequestOwnersCache.reading;
+  tokenRequestOwnersCache.reading = (async () => {
+    try {
+      const map = await CREDIT_USAGE_STORE.listRequestOwners();
+      tokenRequestOwnersCache = { at: Date.now(), map, reading: null };
+      return map;
+    } catch (error) {
+      tokenRequestOwnersCache.reading = null;
+      log('[token-stats] 读取请求级归属失败: ' + String(error && error.message || error).slice(0, 160));
+      return tokenRequestOwnersCache.map || null;
+    }
+  })();
+  return tokenRequestOwnersCache.reading;
+}
+
+// 自动同步的 lineage 是会话被复制/迁移过的账本：只有唯一账号时才算归属证据，
+// 多账号说明这是跨账号副本，交给统计层记为未归属。
+function tokenLineageOwners() {
+  try {
+    const config = readAutoCopyConfig(DATA_DIR);
+    const owners = new Map();
+    for (const lineage of Object.values(config.sessions || {})) {
+      const members = Array.isArray(lineage && lineage.members) ? lineage.members : [];
+      for (const member of members) {
+        const id = String(member && member.id || '');
+        const uid = String(member && member.uid || '');
+        if (!id || !uid) continue;
+        const list = owners.get(id) || [];
+        if (!list.includes(uid)) list.push(uid);
+        owners.set(id, list);
+      }
+    }
+    return owners;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function syncCurrentCreditUsage(uid, accessToken) {
   const existing = creditUsageSyncInFlight.get(uid);
   if (existing) return existing;
@@ -17092,8 +17229,10 @@ function handleApi(req, res) {
     const owners = historyOptions ? Promise.resolve(historyOptions.sessionAccounts)
       : sqliteQuery('SELECT id, user_id FROM sessions WHERE deleted_at IS NULL;')
         .then((rows) => Object.fromEntries(rows.map((row) => [String(row.id || ''), String(row.user_id || '')]).filter((item) => item[0] && item[1])));
-    return owners
-      .then((sessionAccounts) => {
+    // 归属时间段是 token 用量分账号的唯一历史证据：切号会改写 sessions.user_id，
+    // 只有这里记下的「当时属于谁」还能把旧用量留在原账号。
+    return Promise.all([owners, tokenOwnerPeriods(), tokenRequestOwners()])
+      .then(([sessionAccounts, ownerPeriods, requestOwners]) => {
         const stats = scanTokenStatsCached(PROFILE.dataRoot, {
           ...(historyOptions || {}),
           ...(codeBuddyFiles ? {cacheFile:path.join(DATA_DIR,'token-stats-cache.json')} : {}),
@@ -17102,6 +17241,9 @@ function handleApi(req, res) {
           model: url.searchParams.get('model') || '',
           accountOptions: accounts,
           sessionAccounts,
+          ownerPeriods,
+          requestOwners,
+          lineageOwners: tokenLineageOwners(),
         });
         return json(res, 200, { ok: true, stats, accounts: accounts.map((a) => ({ uid: a.uid, nickname: a.nickname || '', phone: a.phone || '' })) });
       })
@@ -19006,10 +19148,12 @@ function handleApi(req, res) {
           ids
         );
         before.forEach(row => assertSessionAccountIdentity(row.user_id));
+        const transferAt = Date.now();
         await sqliteRun(
           "UPDATE sessions SET user_id = ?, updated_at = ? WHERE id IN (" + placeholders + ");",
           [targetUid, Date.now(), ...ids]
         );
+        await recordSessionOwnershipTransfer(before, targetUid, transferAt, 'sessions-migrate');
         before.forEach(row => SESSION_SEARCH.scheduleSession(row.id));
         let rulesMoved = 0;
         for (const row of before) {
@@ -20462,6 +20606,9 @@ try {
 }
 // 共享会话池约定「会话跟随当前登录账号」。WorkBuddy 原生界面切换账号不会
 // 经过 /api/switch，若不在这里对齐一次，用户会看到「明明有会话却是空的」。
+// 归属账本要赶在这次对齐之前补历史：对齐会改写 sessions.user_id，之后迁移看到
+// 「已有归属段」就会跳过，备份里那份旧归属再也补不回来。
+const ownerBootstrap = ensureOwnerPeriodsBootstrap();
 if (PROFILE.capabilities.sharedPoolStartupAlign && sharedSessionPoolEnabled()) {
   setTimeout(() => {
     Promise.resolve().then(async () => {
@@ -20479,6 +20626,7 @@ if (PROFILE.capabilities.sharedPoolStartupAlign && sharedSessionPoolEnabled()) {
       } catch (_) {}
       const account = currentAccount();
       if (!account || !account.uid) return;
+      await ownerBootstrap;
       const result = await migrateSharedPoolOwnership(account.uid, 'shared-pool-startup');
       if (result && result.sessions > 0) {
         log(`[shared-pool] 启动时已把 ${result.sessions} 个会话归属对齐到当前账号 ${account.uid.slice(0, 8)}`);

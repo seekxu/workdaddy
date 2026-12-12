@@ -313,6 +313,7 @@ const BUILD_RUNTIME_FILES = [
   'wallpaper-video.js', 'rotation-plan.js', 'theme-vars.js', 'credit-segments.js',
   'credit-resource-queries.js', 'credit-request-usage.js', 'credit-history-sync.js',
   'credit-usage-store.js', 'credit-rotation.js', 'token-stats.js', 'growth-active.js',
+  'session-owner-ledger.js',
   'growth-daily.js', 'atomic-file-write.js', 'client-launch-settings.js',
   'codebuddy-launch-workspace.js',
   'client-temp.js', 'workbuddy-launch-env.js', 'ui-port.js', 'checkin-result.js',

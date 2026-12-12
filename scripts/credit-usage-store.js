@@ -4,6 +4,11 @@ const fs = require('fs');
 const path = require('path');
 const { createSessionDb } = require('./session-db.js');
 const { classifyCheckinResult } = require('./checkin-result.js');
+const {
+  normalizePeriod,
+  planOwnershipTransfer,
+  mergePeriods,
+} = require('./session-owner-ledger.js');
 
 // reset_at 为 NULL 的限流记录没有到期时间，只能按最后观察时间兜底过期；
 // 否则健康徽标会永久显示「模型限流」。6 小时远超单次真实限流的合理持续时长。
@@ -91,6 +96,20 @@ function createCreditUsageStore(options = {}) {
           synced_at INTEGER NOT NULL, PRIMARY KEY (profile_id, uid, usage_date)
         )
       `);
+      // 会话归属时间段：切号会改写 sessions.user_id，历史归属只存在这里。
+      await db.run(`
+        CREATE TABLE IF NOT EXISTS session_owner_periods (
+          profile_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          from_at INTEGER NOT NULL,
+          uid TEXT NOT NULL,
+          to_at INTEGER,
+          PRIMARY KEY (profile_id, session_id, from_at)
+        )
+      `);
+      // 归属段只按会话查询（主键前缀就是 profile_id + session_id），uid 索引没有
+      // 任何查询会用到，只会拖慢每次切号的批量写入。旧库升级时顺手清掉。
+      await db.run('DROP INDEX IF EXISTS idx_session_owner_uid');
       await db.run(`
         CREATE TABLE IF NOT EXISTS daily_checkin_records (
           profile_id TEXT NOT NULL,
@@ -274,6 +293,132 @@ function createCreditUsageStore(options = {}) {
       result.set(key, item);
     }
     return Array.from(result.values()).sort((a, b) => a.date.localeCompare(b.date) || a.uid.localeCompare(b.uid));
+  }
+
+  // ---- 请求级真实归属 ----
+  //
+  // 积分记录每行都带「这次请求发生在哪个账号」（uid 由服务端账单写入），与
+  // sessions.user_id 完全解耦：共享池切号会改写会话归属，却改不动这张表。
+  // token 用量记录里有同一个 request_id，据此把每笔用量对回真实账号，
+  // 不必依赖「会话当时属于谁」这类推断，也不会因为迁移留下未归属。
+  async function listRequestOwners() {
+    await initialize();
+    const rows = await db.all(
+      'SELECT request_id, uid FROM credit_usage_records WHERE profile_id = ?',
+      [profileId]
+    );
+    const owners = new Map();
+    for (const row of rows) {
+      const id = String(row.request_id || '').trim();
+      const uid = String(row.uid || '').trim();
+      if (id && uid) owners.set(id, uid);
+    }
+    return owners;
+  }
+
+  // ---- 会话归属时间段 ----
+  //
+  // 读：按会话返回按 fromAt 排序的段；调用方按记录时间戳查当时的归属。
+  // 写：只在「归属即将被改写」或「第一次看到某会话」时落段，绝不覆盖已有历史。
+  async function listOwnerPeriods(sessionIds) {
+    await initialize();
+    const ids = Array.isArray(sessionIds)
+      ? Array.from(new Set(sessionIds.map((id) => String(id || '').trim()).filter(Boolean).slice(0, 5000)))
+      : null;
+    // 显式传空数组表示「不问任何会话」：直接返回空表，不能拼出 IN () 让 SQL 报错。
+    if (ids && !ids.length) return new Map();
+    const rows = ids
+      ? await db.all(
+        `SELECT session_id, uid, from_at, to_at
+         FROM session_owner_periods
+         WHERE profile_id = ? AND session_id IN (${ids.map(() => '?').join(',')})`,
+        [profileId, ...ids]
+      )
+      : await db.all(
+        'SELECT session_id, uid, from_at, to_at FROM session_owner_periods WHERE profile_id = ?',
+        [profileId]
+      );
+    const periods = [];
+    for (const row of rows) {
+      const period = normalizePeriod(row.session_id, { uid: row.uid, fromAt: row.from_at, toAt: row.to_at });
+      if (period) periods.push(period);
+    }
+    return mergePeriods(periods);
+  }
+
+  async function saveOwnerPeriods(list) {
+    await initialize();
+    const periods = [];
+    for (const item of Array.isArray(list) ? list : []) {
+      const period = normalizePeriod(item && item.sessionId, item);
+      if (period) periods.push(period);
+    }
+    if (!periods.length) return 0;
+    let saved = 0;
+    for (let offset = 0; offset < periods.length; offset += 200) {
+      const statements = periods.slice(offset, offset + 200).map((period) => ({
+        sql: `INSERT OR IGNORE INTO session_owner_periods (profile_id, session_id, from_at, uid, to_at)
+          VALUES (?, ?, ?, ?, ?)`,
+        params: [profileId, period.sessionId, period.fromAt, period.uid, period.toAt],
+      }));
+      await db.transaction(statements);
+      saved += statements.length;
+    }
+    try { fs.chmodSync(dbPath, 0o600); } catch (_) {}
+    return saved;
+  }
+
+  /**
+   * 归属转移：在 sessions.user_id 被改写之后立即调用。
+   *
+   * rows 必须是改写前的 [{ id, uid }]。已经有开口段的会话把段收在 at，再开新段；
+   * 从没记录过归属的会话只从 at 开始记录——转移前的归属无法证明，不能补。
+   * 转移目标相同的会话不产生任何记录。
+   */
+  async function recordOwnershipTransfer(options = {}) {
+    await initialize();
+    const at = Number(options.at);
+    if (!Number.isSafeInteger(at) || at < 0) throw new Error('归属转移时间无效');
+    const plan = planOwnershipTransfer({ rows: options.rows, targetUid: options.targetUid, at });
+    if (!plan.opens.length) return { closed: 0, opened: 0 };
+    const ids = plan.changed.map((item) => item.sessionId);
+    const statements = [];
+    let closed = 0;
+    for (let offset = 0; offset < ids.length; offset += 400) {
+      const chunk = ids.slice(offset, offset + 400);
+      const openRows = await db.all(
+        `SELECT session_id, from_at FROM session_owner_periods
+         WHERE profile_id = ? AND to_at IS NULL AND session_id IN (${chunk.map(() => '?').join(',')})`,
+        [profileId, ...chunk]
+      );
+      for (const row of openRows) {
+        const fromAt = Number(row.from_at);
+        // 与本次转移同毫秒开始的段不能收尾：它代表「同一时刻的第二次转移」，
+        // 交给下面的 upsert 覆盖目标账号。把它算进 closed 会让日志多计一条
+        // 而实际 UPDATE 影响 0 行。
+        if (!Number.isSafeInteger(fromAt) || fromAt >= at) continue;
+        statements.push({
+          sql: `UPDATE session_owner_periods SET to_at = ?
+            WHERE profile_id = ? AND session_id = ? AND from_at = ? AND to_at IS NULL`,
+          params: [at, profileId, String(row.session_id), fromAt],
+        });
+        closed++;
+      }
+    }
+    for (const open of plan.opens) {
+      // 主键是 (会话, from_at)：同一毫秒里连续两次转移时，忽略冲突会让后来的
+      // 目标账号丢掉这一段，之后的新用量继续算给上一个账号。冲突时以新目标
+      // 覆盖并保持开口，才符合「从 at 起归新账号」的语义。
+      statements.push({
+        sql: `INSERT INTO session_owner_periods (profile_id, session_id, from_at, uid, to_at)
+          VALUES (?, ?, ?, ?, NULL)
+          ON CONFLICT(profile_id, session_id, from_at) DO UPDATE SET uid = excluded.uid, to_at = NULL`,
+        params: [profileId, open.sessionId, open.fromAt, open.uid],
+      });
+    }
+    if (statements.length) await db.transaction(statements);
+    try { fs.chmodSync(dbPath, 0o600); } catch (_) {}
+    return { closed, opened: plan.opens.length };
   }
 
   async function getDailyCheckin(uid, date) {
@@ -483,6 +628,10 @@ function createCreditUsageStore(options = {}) {
     getSyncState,
     initialize,
     listDailyUsage,
+    listOwnerPeriods,
+    listRequestOwners,
+    saveOwnerPeriods,
+    recordOwnershipTransfer,
     saveSuccessfulSync,
     saveHistoryUsage,
     saveDailyCheckin,

@@ -3681,6 +3681,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '尚无记录，请更新历史': 'No records yet; update history',
     '部分账号查询失败；— 表示查询失败，暂无数据。': 'Incomplete history; — no records, which does not mean zero usage. Today reflects the last update.',
     '账号用量': 'Usage by account',
+    '未归属': 'Unattributed',
+    '未归属用量来自已删除会话或跨账号副本，切换账号会转移本机会话归属。': 'Unattributed usage comes from deleted sessions or cross-account copies. Switching accounts transfers session ownership on this device.',
     '没有匹配的账号': 'No matching accounts',
     '读取失败，请切换时间范围后重试': 'Could not load records. Change the date range to retry.',
     '已处理': 'Processed ',
@@ -5073,8 +5075,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       popover: null,
       configuring: false,
       // 用户本次会话亲手拖过/调过宽：记忆落点即便压住正文也不再自动挪走。
-      // 不落盘：下次启动仍会检查一遍，压住正文的旧位置自动回到停靠位。
+      // 新落点带 origin 标记，重启后不会再被「压住正文」的旧规则否掉。
       userPlaced: false,
+      // 旧格式落点（没有 origin 标记）只做一次「压住正文」校验：
+      // 判定用的会话矩形与面板高度会随会话切换、设置面板开合变化，
+      // 反复校验会让窗口在记忆位与停靠位之间来回弹跳。
+      posChecked: false,
+      // 旧落点判否后本次运行不再使用它：只把 base 置空的话，下一拍又会从
+      // localStorage 读回来，窗口在停靠位与旧落点之间来回跳。
+      // 存储本身保留，下次启动按当时的布局再判一次，不会永久丢掉用户位置。
+      posRejected: false,
       hoverTimer: null,
       closeTimer: null,
       // 主题样式面板：闲置收起计时 + 最后一次「面板内操作」的时间戳。
@@ -5131,6 +5141,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       // 视口变化时按比例换算，夹紧只作用于渲染，不回写基准（否则缩小再放大就回不到原处）。
       pos: null,
       posLoaded: false,
+      // 默认停靠落点：首次算出的停靠位在同一视口内原样复用。
+      // 切会话、新建会话都会换掉正文与输入区矩形，重算会把窗口挪到别处；
+      // 这里记下「这次打开停在哪」，视口尺寸变了才重新停靠。
+      dockPlacement: null,
       // 同一时间只允许一个拖拽/调宽会话；指针事件丢失时靠它复位，避免卡死或叠加位移。
       interactionKind: '',
       dragCleanup: null,
@@ -7507,19 +7521,25 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         maxHeight: maxHeight,
       };
     }
-    // 落点记忆：v3 存「像素 + 当时视口尺寸」，窗口缩小/放大/换屏（DPI 变化）时按比例换算，
+    // 落点记忆：v3 存「像素 + 当时视口尺寸 + 来源」，窗口缩小/放大/换屏（DPI 变化）时按比例换算，
     // 小窗停在相对位置；v2 只有 left,top，读到后按当前视口接管并迁移到 v3。
+    // origin=user 表示用户亲手拖过/调过宽，重启后不再做「压住正文」校验；
+    // 没有 origin 的是旧记录，只校验一次（见 positionUsagePopover）。
     var USAGE_POP_POS_KEY = 'wbs-usage-pop-pos-v3';
     var USAGE_POP_POS_LEGACY_KEY = 'wbs-usage-pop-pos-v2';
-    function saveUsagePopoverPos(left, top) {
+    function saveUsagePopoverPos(left, top, origin) {
       var pos = {
         left: Math.round(usageNumber(left)),
         top: Math.round(usageNumber(top)),
         vw: Math.max(240, Math.round(window.innerWidth)),
         vh: Math.max(240, Math.round(window.innerHeight)),
+        origin: origin === 'auto' ? 'auto' : 'user',
       };
       conversationUsage.pos = pos;
-      try { localStorage.setItem(USAGE_POP_POS_KEY, pos.left + ',' + pos.top + ',' + pos.vw + ',' + pos.vh); } catch (_) {}
+      // 有新落点就不再沿用默认停靠缓存：下次按用户位置走。
+      conversationUsage.dockPlacement = null;
+      conversationUsage.posRejected = false;
+      try { localStorage.setItem(USAGE_POP_POS_KEY, pos.left + ',' + pos.top + ',' + pos.vw + ',' + pos.vh + ',' + pos.origin); } catch (_) {}
       try { localStorage.removeItem(USAGE_POP_POS_LEGACY_KEY); } catch (_) {}
       return pos;
     }
@@ -7527,6 +7547,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       conversationUsage.pos = null;
       conversationUsage.dragLeft = null;
       conversationUsage.dragTop = null;
+      conversationUsage.posRejected = false;
+      // 双击复位后重新按当前布局停靠，旧停靠缓存不能留。
+      conversationUsage.dockPlacement = null;
       try { localStorage.removeItem(USAGE_POP_POS_KEY); } catch (_) {}
       try { localStorage.removeItem(USAGE_POP_POS_LEGACY_KEY); } catch (_) {}
     }
@@ -7543,15 +7566,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (!(parts && parts.length >= 2 && isFinite(Number(parts[0])) && isFinite(Number(parts[1])))) return null;
       var hasView = !legacy && parts.length >= 4 && isFinite(Number(parts[2])) && isFinite(Number(parts[3])) &&
         Number(parts[2]) > 0 && Number(parts[3]) > 0;
+      // 四段 v3 记录只可能是拖动/调宽松手写下的用户落点，一律按 user 处理；
+      // 只有刚迁移进来的 v2（缺视口尺寸）没有来源，才做那一次压正文校验。
+      // 这样升级前的落点不会被反复判否，也不会因为一次内容变高就永久丢掉。
+      var origin = '';
+      if (!legacy && hasView && !(parts.length >= 5 && parts[4] !== 'user')) origin = 'user';
       var pos = {
         left: Number(parts[0]),
         top: Number(parts[1]),
         vw: hasView ? Number(parts[2]) : Math.max(240, window.innerWidth),
         vh: hasView ? Number(parts[3]) : Math.max(240, window.innerHeight),
+        origin: origin,
       };
       conversationUsage.pos = pos;
-      // 旧格式立刻升级，避免下次又走进兼容分支。
-      try { localStorage.setItem(USAGE_POP_POS_KEY, Math.round(pos.left) + ',' + Math.round(pos.top) + ',' + Math.round(pos.vw) + ',' + Math.round(pos.vh)); } catch (_) {}
+      // 只升级真正缺视口尺寸的旧记录；带 origin 的新记录原样保留，
+      // 写回时绝不能把来源标记丢掉，否则每次启动都会被重新判定一次。
+      if (!hasView) {
+        try { localStorage.setItem(USAGE_POP_POS_KEY, Math.round(pos.left) + ',' + Math.round(pos.top) + ',' + Math.round(pos.vw) + ',' + Math.round(pos.vh)); } catch (_) {}
+      }
       try { localStorage.removeItem(USAGE_POP_POS_LEGACY_KEY); } catch (_) {}
       return pos;
     }
@@ -7583,34 +7615,91 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         top: Math.round(Math.min(Math.max(margin, usageNumber(top)), maxTop)),
       };
     }
+    // 默认停靠落点只有一份来源：算出一次后按视口尺寸缓存，同一视口内原样复用。
+    // 切会话、新建会话都会换掉正文/输入区矩形，若每次都重算，窗口会跟着跳到别处。
+    function usageViewportSize() {
+      return {
+        width: Math.max(240, Math.round(window.innerWidth)),
+        height: Math.max(240, Math.round(window.innerHeight)),
+      };
+    }
+    function usagePlacementInView(place, view) {
+      if (!place) return false;
+      var snapshot = view || usageViewportSize();
+      return place.vw === snapshot.width && place.vh === snapshot.height;
+    }
+    // 一处落地：left 一定是像素，纵向二选一（top 固定 / bottom 贴输入区），
+    // 两种锚点都带着当时的 maxHeight，复用时不会因为内容变长把窗口顶出屏幕。
+    function applyUsagePopoverPlacement(place) {
+      var popover = conversationUsage.popover;
+      if (!popover || !place) return;
+      popover.style.left = Math.round(place.left) + 'px';
+      popover.style.width = Math.round(place.width) + 'px';
+      popover.style.maxHeight = Math.max(0, Math.round(place.maxHeight)) + 'px';
+      popover.style.overflow = 'hidden';
+      if (place.top == null) {
+        popover.style.top = 'auto';
+        popover.style.bottom = Math.round(place.bottom) + 'px';
+      } else {
+        popover.style.top = Math.round(place.top) + 'px';
+        popover.style.bottom = 'auto';
+      }
+    }
+    function rememberUsageDockPlacement(place, view) {
+      var snapshot = view || usageViewportSize();
+      conversationUsage.dockPlacement = {
+        left: Math.round(place.left),
+        top: place.top == null ? null : Math.round(place.top),
+        bottom: place.top == null ? Math.round(place.bottom) : null,
+        width: Math.round(place.width),
+        maxHeight: Math.round(place.maxHeight),
+        vw: snapshot.width,
+        vh: snapshot.height,
+      };
+      return conversationUsage.dockPlacement;
+    }
     // 浮层锚定机器人图标：图标在输入框右下角，所以默认向上展开并右对齐视口。
     function positionUsagePopover() {
       var popover = conversationUsage.popover;
       var launcher = conversationUsage.launcher;
       if (!popover || popover.hidden) return;
       if (conversationUsage.interacting) return;
+      var view = usageViewportSize();
       var base = scaledUsagePopoverPos();
       var width = usagePopoverWidth();
-      var height = Math.min(popover.offsetHeight || 320, window.innerHeight - 16);
-      // 记忆落点压住正文时不再沿用：旧版默认位置就是这样把窗口顶到正文上的。
-      // 用户本次会话里亲手拖过（userPlaced）则以用户为准，不再干预。
-      if (base && !conversationUsage.userPlaced &&
-          usagePopoverCoversContent(base.left, base.top, width, height)) {
-        base = null;
+      var height = Math.min(popover.offsetHeight || 320, view.height - 16);
+      // 旧记录（没有 origin）只校验一次：判定输入里的会话矩形与面板高度会随
+      // 进新会话、开合设置面板变化，反复校验会让窗口在记忆位与停靠位之间弹跳。
+      // 用户亲手摆过的位置（origin=user 或本次已拖过）一律以用户为准。
+      if (base && !conversationUsage.userPlaced && !conversationUsage.posChecked &&
+          !(conversationUsage.pos && conversationUsage.pos.origin)) {
+        conversationUsage.posChecked = true;
+        if (usagePopoverCoversContent(base.left, base.top, width, height)) {
+          // 判否只影响本次运行：记录留在存储里，下次启动按当时布局再判，
+          // 不因为一次内容变高就把用户摆过的位置永久删掉。
+          conversationUsage.posRejected = true;
+        }
       }
+      if (base && conversationUsage.posRejected) base = null;
       if (base) {
         // 夹紧结果只写内联样式与 dragLeft/dragTop（渲染缓存），不回写基准：
         // 窗口缩小被夹到边上，放大回来还能回到用户拖的位置。
         var dragged = clampUsagePopover(base.left, base.top, width, height);
         conversationUsage.dragLeft = dragged.left;
         conversationUsage.dragTop = dragged.top;
-        popover.style.left = dragged.left + 'px';
-        popover.style.top = dragged.top + 'px';
-        popover.style.bottom = 'auto';
-        popover.style.width = width + 'px';
-        // 贴底拖动时按剩余高度收缩，不能反而保底 120px 把浮层撑出视口。
-        popover.style.maxHeight = Math.max(0, Math.floor(window.innerHeight - dragged.top - 8)) + 'px';
-        popover.style.overflow = 'hidden';
+        applyUsagePopoverPlacement({
+          left: dragged.left,
+          top: dragged.top,
+          width: width,
+          // 贴底拖动时按剩余高度收缩，不能反而保底 120px 把浮层撑出视口。
+          maxHeight: Math.max(0, Math.floor(window.innerHeight - dragged.top - 8)),
+        });
+        return;
+      }
+      // 没有记忆落点时沿用本次打开已经算出的停靠位：同一视口内不重新停靠。
+      var frozen = conversationUsage.dockPlacement;
+      if (usagePlacementInView(frozen, view)) {
+        applyUsagePopoverPlacement(frozen);
         return;
       }
       // 默认锚定机器人图标正上方，右下角的旧停靠逻辑只在拖动后生效。
@@ -7627,27 +7716,26 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       // 拖过一次之后位置由 wbs-usage-pop-pos-v3 记住，不再回到这里。
       var dock = usageDockRect(width) || usageCornerRect(width);
       if (dock) {
-        popover.style.left = dock.left + 'px';
-        popover.style.top = 'auto';
-        popover.style.bottom = dock.bottom + 'px';
-        popover.style.width = dock.width + 'px';
-        popover.style.maxHeight = dock.maxHeight + 'px';
-        popover.style.overflow = 'hidden';
+        rememberUsageDockPlacement({
+          left: dock.left,
+          top: null,
+          bottom: dock.bottom,
+          width: dock.width,
+          maxHeight: dock.maxHeight,
+        }, view);
+        applyUsagePopoverPlacement(conversationUsage.dockPlacement);
         return;
       }
       var box = usageOverlayRect(anchor, { width: window.innerWidth, height: window.innerHeight }, width);
       box.left = 12;
-      popover.style.left = box.left + 'px';
-      popover.style.width = box.width + 'px';
-      popover.style.maxHeight = box.maxHeight + 'px';
-      popover.style.overflow = 'hidden';
-      if (box.placement === 'below') {
-        popover.style.top = box.top + 'px';
-        popover.style.bottom = 'auto';
-      } else {
-        popover.style.top = 'auto';
-        popover.style.bottom = box.bottom + 'px';
-      }
+      rememberUsageDockPlacement({
+        left: box.left,
+        top: box.placement === 'below' ? box.top : null,
+        bottom: box.placement === 'below' ? null : box.bottom,
+        width: box.width,
+        maxHeight: box.maxHeight,
+      }, view);
+      applyUsagePopoverPlacement(conversationUsage.dockPlacement);
     }
     // 内容长过视口时把浮层整体上移，贴底展开也不会被裁掉。
     function keepUsagePopoverInView() {
@@ -7665,6 +7753,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       // 只挪渲染位置，不改落点基准：这是内容变长后的临时上移，
       // 视口尺寸变化会按基准重算，写回基准会让小窗越调越靠上。
       if (conversationUsage.dragLeft !== null) conversationUsage.dragTop = top;
+      // 默认停靠缓存同步改成上移后的固定位置，否则下一次重定位会按旧的
+      // bottom 锚点把窗口拉回去，表现为设置面板一开一合就上下跳。
+      var frozen = conversationUsage.dockPlacement;
+      if (frozen && frozen.top == null) {
+        conversationUsage.dockPlacement = {
+          left: frozen.left,
+          top: top,
+          bottom: null,
+          width: frozen.width,
+          maxHeight: Math.max(0, Math.floor(window.innerHeight - top - 8)),
+          vw: frozen.vw,
+          vh: frozen.vh,
+        };
+      }
     }
     // 标题栏按住即可拖动浮层，双击回到贴边位置；钉住只表示常显，照样能拖。
     function wireUsagePopoverDrag(popover, handle) {
@@ -15386,7 +15488,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         section.querySelectorAll('[name="wbs-persona-mode"]').forEach(function (radio) { radio.disabled = false; radio.checked = radio.value === mode; });
         info.sources.forEach(function (source) {
           var option = document.createElement('option'); option.value = source.uid;
-          var name = source.uid === 'legacy' ? wbsTranslateString('升级前共用的设置', WBS_LANGUAGE) : accountDisplayName(source, state.mask);
+          var name = source.uid === 'legacy' ? wbsTranslateString('升级前共用的设置', WBS_LANGUAGE) : personaSourceLabel(source);
           option.textContent = name + (source.available ? '' : ' · ' + wbsTranslateString('未设置', WBS_LANGUAGE));
           option.disabled = !source.available;
           option.setAttribute('data-wbs-i18n-skip', '');
@@ -15699,7 +15801,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
       function drawRows() {
         list.innerHTML = ordered.map(function (a, index) {
-          var name = a.nickname || '未命名';
+          // 标识必须和账号卡片同一口径：只取 nickname 时，官方脱敏昵称或空昵称的账号
+          // 会退成「未命名」，用户没法把它和卡片上的手机号对应起来。
+          var name = accountDisplayName(a, state.mask);
           return '<div class="wbs-account-order-row" draggable="true" role="listitem" data-order-index="' + index + '">' +
             '<button type="button" class="wbs-acct-eye" data-order-handle title="拖拽排序，或按上下方向键调整" aria-label="调整账号顺序">' +
             '<svg width="14" height="16" viewBox="0 0 14 16" fill="currentColor" aria-hidden="true"><path d="M3 2h2v2H3zm6 0h2v2H9zM3 7h2v2H3zm6 0h2v2H9zM3 12h2v2H3zm6 0h2v2H9z"/></svg></button>' +
@@ -17789,6 +17893,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           var totals = stats.totals || {};
           var tokenDays = tokenDaysFromStats(stats, usageDays('token'));
           var accountRows = (stats.accounts || []).filter(function (item) { return (item.total == null ? (item.input || 0) + (item.output || 0) + (item.cacheWrite || 0) : item.total) > 0; });
+          // 未归属用量必须单独成片：只把已归属部分画成 100% 会让单个账号看起来吃满了全部用量。
+          // 老版本接口不带 unattributed，这里按「总量减去已归属」兜底，别把差额藏起来。
+          var attributedTotal = accountRows.reduce(function (sum, item) {
+            return sum + (item.total == null ? (item.input || 0) + (item.output || 0) + (item.cacheWrite || 0) : Number(item.total) || 0);
+          }, 0);
+          var attributedCalls = accountRows.reduce(function (sum, item) { return sum + (Number(item.calls) || 0); }, 0);
+          var unattributed = stats.unattributed && typeof stats.unattributed === 'object'
+            ? stats.unattributed
+            : { total: Math.max(0, (Number(totals.total) || 0) - attributedTotal),
+              calls: Math.max(0, (Number(totals.calls) || 0) - attributedCalls) };
+          var unattributedTotal = Math.max(0, Number(unattributed.total) || 0);
+          if (unattributedTotal > 0) {
+            accountRows = accountRows.concat([{ nickname: wbsTranslateString('未归属', WBS_LANGUAGE), total: unattributedTotal, calls: Number(unattributed.calls) || 0 }]);
+          }
           var tokenBreakdown = (stats.dailyBreakdown || []).map(function (row) {
             return { day: row.day, account: row.account, model: row.model, value: row.total == null ? (row.input || 0) + (row.output || 0) + (row.cacheWrite || 0) : row.total };
           });
@@ -17803,10 +17921,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             usageHeatSectionHtml() +
             '<div class="wbs-usage-columns">' +
             usagePieHtml((stats.models || []).map(function (item) { return { label: item.model, value: item.total == null ? (item.input || 0) + (item.output || 0) + (item.cacheWrite || 0) : item.total, calls: item.calls }; }), '模型用量', 'Token（总量）', formatTokenCount, '暂无模型数据') +
-            usagePieHtml(accountRows.map(function (item) { return { label: item.nickname || item.account, value: item.total == null ? (item.input || 0) + (item.output || 0) + (item.cacheWrite || 0) : item.total, calls: item.calls }; }), '账号用量', 'Token（总量）', formatTokenCount, '暂无账号数据') + '</div>';
+            usagePieHtml(accountRows.map(function (item) { return { label: item.nickname || item.account, value: item.total == null ? (item.input || 0) + (item.output || 0) + (item.cacheWrite || 0) : item.total, calls: item.calls }; }), '账号用量', 'Token（总量）', formatTokenCount, '暂无账号数据') + '</div>' +
+            (unattributedTotal > 0 ? '<div class="wbs-credit-stats-note">未归属用量来自已删除会话或跨账号副本，切换账号会转移本机会话归属。</div>' : '');
           wireUsagePies(body);
           var tokenNames = Object.create(null);
           ((result && result.accounts) || []).forEach(function (item) { tokenNames[item.uid] = item.nickname || item.uid; });
+          if (unattributedTotal > 0) tokenNames[''] = wbsTranslateString('未归属', WBS_LANGUAGE);
           renderUsageBreakdown(body.querySelector('.wbs-trend-panel'), tokenDays, tokenBreakdown, { account: tokenNames, model: Object.create(null) }, tokenTrendState, formatTokenCount);
           renderUsageStack(body.querySelector('.wbs-usage-stack-section'), tokenDays, tokenBreakdown, tokenStackState, formatTokenCount);
           wireUsageHeat(tokenDays);
@@ -29474,6 +29594,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       return /^\d{6,}$/.test(label) ? maskAccountId(label) : maskAccountName(label);
     }
 
+    // 账号设置弹窗里的账号标识。接口 /api/persona/settings 只回传 uid 与 nickname，
+    // 而 nickname 往往是官方脱敏串（178****2089），accountDisplayName 会主动丢弃它
+    // 并回落到 uid——用户就会在这里看到一串 UUID。先用本地账号补全手机号与备注，
+    // 仍然取不到名字时退回官方脱敏昵称，总之不显示 UUID。
+    function personaSourceLabel(source) {
+      source = source || {};
+      var local = null;
+      for (var i = 0; i < state.accounts.length; i++) {
+        if (String(state.accounts[i].uid) === String(source.uid)) { local = state.accounts[i]; break; }
+      }
+      var merged = local ? Object.assign({}, source, local) : source;
+      var label = accountDisplayName(merged, state.mask);
+      if (local) return label;
+      var nickname = String(source.nickname || '').trim();
+      if (String(label) === String(source.uid || '') && nickname) return state.mask ? maskAccountName(nickname) : nickname;
+      return label;
+    }
+
     function accountDisplayId(account, masked) {
       account = account || {};
       var value = String(account.phone || account.uin || '-').trim();
@@ -30281,7 +30419,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         debugPanel.textContent =
           '[WBS DEBUG  Alt+D 切换]\n' +
           'shouldShowStash = ' + should + '   stashInDOM = ' + cnt + '\n' +
-          'send:    x=' + (sd ? sd.x : '-') + '  dis=' + sd.dis + '  ariaDis=' + sd.ariaDis + '\n' +
+          'send:    x=' + (sd ? sd.x : '-') + '  dis=' + (sd ? sd.dis : '-') + '  ariaDis=' + (sd ? sd.ariaDis : '-') + '\n' +
           '         cls=' + (sd ? sd.cls.slice(0, 60) : 'null') + '\n' +
           'sendDisabled = ' + sendDis + '\n' +
           'editor:  tag=' + (ed ? ed.tag : '-') + '  textLen=' + (ed ? ed.textLen : '-') + '\n' +

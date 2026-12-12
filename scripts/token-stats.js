@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { createHash } = require('node:crypto');
+const { resolveOwnerAt } = require('./session-owner-ledger.js');
 
 const TOKEN_FIELDS = {
   input: ['input_tokens', 'prompt_tokens', 'inputTokens', 'promptTokens'],
@@ -136,7 +137,7 @@ function timestampValue(value, fallback) {
   return fallback;
 }
 
-const CACHE_VERSION = 10;
+const CACHE_VERSION = 11;
 // 活跃热力图按最近一年取数，保留期与缓存 cutoff 都要覆盖 366 天（含闰年）。
 const MAX_CACHE_DAYS = 366;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -206,6 +207,9 @@ function parseRecords(root, options = {}) {
       if (!(input || output || cacheRead || cacheWrite)) continue;
       const model = findText(record, ['model', 'modelName', 'model_id', 'modelId']) || findText(usage, ['model', 'modelName', 'model_id', 'modelId']);
       const account = findText(record, ['accountUid', 'accountId', 'uid', 'userId']) || findText(usage, ['accountUid', 'accountId', 'uid', 'userId']);
+      // 同一次请求的账单 ID：积分记录里带着真实账号，用来做记录级归属。
+      const requestId = findText(record, ['conversationRequestId', 'conversation_request_id', 'requestId', 'request_id'])
+        || findText(usage, ['conversationRequestId', 'requestId', 'request_id']);
       // Imports/copies preserve the entire JSONL row. Hash the whole record,
       // not just requestId or token totals: a request can have multiple usage
       // rows, and different calls can have identical token counts. Only the
@@ -219,6 +223,7 @@ function parseRecords(root, options = {}) {
         sourceSession: (['sessionId', 'conversationId', 'session_id', 'conversation_id']
           .map(field => record[field]).find(value => typeof value === 'string' && value.trim()) || (options.sourceSession && options.sourceSession(file)) || '').trim(),
         timestamp,
+        requestId,
         model: model || '',
         account: account || '',
         input,
@@ -238,6 +243,45 @@ function sessionAccount(options, id) {
   return String((accounts instanceof Map ? accounts.get(id) : accounts && accounts[id]) || '').trim();
 }
 
+// 会话归属时间段由 credit-usage-store 维护：切号会改写 sessions.user_id，
+// 只有这里记录的「当时属于哪个账号」才是历史事实。
+function ownerPeriodsOf(options, id) {
+  const periods = options.ownerPeriods;
+  if (!periods || !id) return null;
+  const list = periods instanceof Map ? periods.get(id) : periods[id];
+  return Array.isArray(list) && list.length ? list : null;
+}
+
+// 自动同步的 lineage 记下了同一段会话曾属于哪些账号。只有唯一账号时才算证据；
+// 多账号说明这是跨账号副本，不能据此刻意挑一个。
+function lineageOwnerOf(options, id) {
+  if (!id) return '';
+  const owners = options.lineageOwners;
+  if (!owners) return '';
+  const list = owners instanceof Map ? owners.get(id) : owners[id];
+  const uids = Array.isArray(list) ? Array.from(new Set(list.map((uid) => String(uid || '').trim()).filter(Boolean))) : [];
+  return uids.length === 1 ? uids[0] : '';
+}
+
+// 请求级归属：积分记录里的 uid 是「这次请求当时用的账号」，服务端写入，
+// 与 sessions.user_id 无关。共享池迁移改写会话归属时它不会被改，因此这是
+// 比会话归属更强的证据；命中就直接采用，不再往下推断。
+function requestOwnerOf(options, requestId) {
+  if (!requestId) return '';
+  const owners = options.requestOwners;
+  if (!owners) return '';
+  const uid = owners instanceof Map ? owners.get(requestId) : owners[requestId];
+  return String(uid || '').trim();
+}
+
+// 归属时间段是历史证据：命中就按当时的账号算，没命中也不许退回当前归属——
+// 「有归属记录但时间不在覆盖范围内」等于未知，必须记成未归属。
+function resolveSessionOwner(options, sessionId, timestamp) {
+  const periods = ownerPeriodsOf(options, sessionId);
+  if (!periods) return { account: '', decided: false };
+  return { account: resolveOwnerAt(periods, timestamp), decided: true };
+}
+
 function distinctRecords(records, options = {}) {
   const accountIds = new Set((options.accountOptions || [])
     .map(item => String(item && (item.uid || item.account) || '').trim()).filter(Boolean));
@@ -248,11 +292,31 @@ function distinctRecords(records, options = {}) {
     // to the destination. Missing/ambiguous provenance must not invent usage
     // for whichever account happens to own the first copy in directory order.
     let account = record.account;
-    if (!account && record.sourceSession) account = sessionAccount(options, record.sourceSession);
-    if (!account && !record.sourceSession) {
-      account = sessionAccount(options, path.posix.basename(record.file, '.jsonl'));
-      if (!account) account = record.file.split('/').map(part => part.replace(/\.jsonl$/i, ''))
-        .find(part => accountIds.has(part)) || '';
+    let decided = false;
+    // 请求级证据优先：同一次请求在账单里只有一个账号，与哪份会话副本先被读到无关。
+    if (!account && record.requestId) {
+      const owner = requestOwnerOf(options, record.requestId);
+      if (owner) { account = owner; decided = true; }
+    }
+    if (!account && record.sourceSession) {
+      const resolved = resolveSessionOwner(options, record.sourceSession, record.timestamp);
+      account = resolved.account;
+      decided = resolved.decided;
+    }
+    if (!account && !decided && record.sourceSession) {
+      account = sessionAccount(options, record.sourceSession) || lineageOwnerOf(options, record.sourceSession);
+    }
+    if (!account && !decided && !record.sourceSession) {
+      const basename = path.posix.basename(record.file, '.jsonl');
+      const resolved = resolveSessionOwner(options, basename, record.timestamp);
+      account = resolved.account;
+      decided = resolved.decided;
+      if (!account && !decided) {
+        account = sessionAccount(options, basename);
+        if (!account) account = record.file.split('/').map(part => part.replace(/\.jsonl$/i, ''))
+          .find(part => accountIds.has(part)) || '';
+        if (!account) account = lineageOwnerOf(options, basename);
+      }
     }
     let item = distinct.get(record.key);
     if (!item) {
@@ -313,6 +377,7 @@ function aggregateRecords(records, options = {}) {
   const byDay = new Map();
   const byModel = new Map();
   const byAccount = new Map();
+  const unattributed = { total: 0, calls: 0 };
   for (const record of records) {
     if (!record || record.timestamp < bounds.from || record.timestamp > bounds.until) continue;
     if (accountFilter && record.account !== accountFilter) continue;
@@ -334,6 +399,11 @@ function aggregateRecords(records, options = {}) {
       const row = byAccount.get(record.account) || { account: record.account, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, calls: 0 };
       for (const key of Object.keys(values)) row[key] += values[key];
       byAccount.set(record.account, row);
+    } else {
+      // 归属不明也要如实计数：饼图只有「已归属」时，把未归属部分藏起来会
+      // 让单个账号看起来占满了全部用量。
+      unattributed.total += values.total;
+      unattributed.calls += values.calls;
     }
   }
   const accountOptions = Array.isArray(options.accountOptions) ? options.accountOptions : [];
@@ -351,6 +421,7 @@ function aggregateRecords(records, options = {}) {
     daily: Array.from(byDay.values()).sort((a, b) => a.day.localeCompare(b.day)),
     models: Array.from(byModel.values()).sort((a, b) => b.total - a.total),
     accounts: Array.from(byAccount.values()).sort((a, b) => b.total - a.total),
+    unattributed,
   };
 }
 
@@ -385,6 +456,7 @@ function aggregateCachedBuckets(buckets, options = {}) {
   const byModel = new Map();
   const byAccount = new Map();
   const dailyBreakdown = [];
+  const unattributed = { total: 0, calls: 0 };
   for (const bucket of buckets || []) {
     if (!bucket || !bucket.day) continue;
     if (bucket.day < firstDay || bucket.day > lastDay) continue;
@@ -413,6 +485,9 @@ function aggregateCachedBuckets(buckets, options = {}) {
       const accountRow = byAccount.get(bucket.account) || { account: bucket.account, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, calls: 0 };
       for (const key of Object.keys(values)) accountRow[key] += values[key];
       byAccount.set(bucket.account, accountRow);
+    } else {
+      unattributed.total += values.total;
+      unattributed.calls += values.calls;
     }
   }
   const accountOptions = Array.isArray(options.accountOptions) ? options.accountOptions : [];
@@ -428,6 +503,7 @@ function aggregateCachedBuckets(buckets, options = {}) {
     dailyBreakdown: dailyBreakdown.sort((a, b) => a.day.localeCompare(b.day) || a.account.localeCompare(b.account) || a.model.localeCompare(b.model)),
     models: Array.from(byModel.values()).sort((a, b) => b.total - a.total),
     accounts: Array.from(byAccount.values()).sort((a, b) => b.total - a.total),
+    unattributed,
   };
 }
 
