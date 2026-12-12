@@ -303,7 +303,7 @@ const BUILD_RUNTIME_FILES = [
   'automation-model.js', 'automation-packages.js', 'automation-compatibility.js',
   'automation-transfer.js', 'automation-discovery.js', 'automation-likes.js',
   'automation-zip.js', 'automation.js', 'automation-account-sync.js',
-  'official-automation-sync.js', 'automation-picker.js', 'token-refresh.js',
+  'official-automation-sync.js', 'automation-schedule.js', 'automation-picker.js', 'token-refresh.js',
   'session-db.js', 'session-fork.js', 'session-sync.js', 'session-hash-worker.js',
   'session-pin-sync.js', 'session-dirty.js', 'session-quarantine.js',
   'third-party-models.js', 'secure-transfer.js', 'session-transfer.js',

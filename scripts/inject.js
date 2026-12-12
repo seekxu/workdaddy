@@ -3550,6 +3550,53 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '初始化设置': 'Initial setup',
     '切换账号自动同步所有会话': 'Automatically sync all sessions when switching accounts',
     '同步定时任务': 'Sync scheduled tasks',
+    '执行范围': 'Run scope',
+    '定时任务执行范围': 'Scheduled task run scope',
+    '每个账号各执行一次': 'Once per account',
+    '任一账号执行过就跳过': 'Skip if another account ran it',
+    '切换账号后同一任务是否在每个账号都执行': 'Whether the same task runs on every account after switching',
+    '已改为任一账号执行过就跳过': 'Scheduled tasks now skip repeats across accounts',
+    '已改为每个账号各执行一次': 'Scheduled tasks now run once per account',
+    '任务列表': 'Task list',
+    '会话任务列表': 'Session task list',
+    '定时任务': 'Scheduled tasks',
+    '搜索任务': 'Search tasks',
+    '每账号': 'Per account',
+    '只跑一次': 'Run once',
+    '未读': 'Unread',
+    '{count} 个定时任务还没看过，点此设置执行范围': '{count} scheduled tasks not seen yet, click to set the run scope',
+    '下次执行': 'Next run',
+    '正在执行': 'Running',
+    '暂无定时任务': 'No scheduled tasks',
+    '没有匹配的任务': 'No matching tasks',
+    '仅一次': 'Once',
+    '每小时': 'Hourly',
+    '每天': 'Daily',
+    '每周': 'Weekly',
+    '每月': 'Monthly',
+    '每年': 'Yearly',
+    '自定义时间': 'Custom schedule',
+    '共 {count} 个任务': '{count} tasks',
+    '{count} 个账号': '{count} accounts',
+    '展开 {count} 个账号': 'Show all {count} accounts',
+    '收起': 'Collapse',
+    '全部每账号': 'All per account',
+    '全部只跑一次': 'All run once',
+    '任务执行范围': 'Task run scope',
+    '批量设置执行范围': 'Set run scope for all',
+    '删除任务': 'Delete task',
+    '删除定时任务': 'Delete scheduled task',
+    '删除后所有账号里的副本一起移除，任务不再执行。': 'The copies in every account are removed together and the task stops running.',
+    '已删除定时任务': 'Scheduled task deleted',
+    '删除任务失败': 'Could not delete the task',
+    '设置执行范围失败': 'Could not change the run scope',
+    '批量设置执行范围失败': 'Could not change the run scope for all tasks',
+    '读取定时任务失败': 'Could not read scheduled tasks',
+    '已改为只跑一次': 'This task now runs once across accounts',
+    '已改为每账号执行一次': 'This task now runs once per account',
+    '已全部改为只跑一次': 'All tasks now run once across accounts',
+    '已全部改为每账号执行一次': 'All tasks now run once per account',
+    '执行范围需要开启同步后生效': 'Run scope applies after sync is enabled',
     '切换账号时保持所有已保存账号的定时任务一致，包括重命名和删除': 'Keep scheduled tasks identical across saved accounts on switch, including renames and deletions',
     '已同步': 'Synced',
     '已同步定时任务': 'Scheduled tasks synced',
@@ -17998,6 +18045,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       } else if (name === 'sessions' && sessionsPane) {
         // 首次构建自带首屏加载；已构建则只做静默刷新，不重复启动轮询。
         if (!ensurePaneBuilt(name)) refreshSessionsSilently();
+        // 新增定时任务只在按钮上挂数字，不主动弹窗。
+        if (typeof refreshOfficialTaskBadge === 'function') refreshOfficialTaskBadge();
       } else if (name === 'automations' && automationPane) {
         // 首次构建完成发现列表加载；已构建则复用现有发现刷新入口。
         if (!ensurePaneBuilt(name) && automationPane.__wbsRefreshDiscovery) automationPane.__wbsRefreshDiscovery();
@@ -18745,7 +18794,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     // ===== 会话 pane（构建：账号/时间筛选 + 按空间分组[默认2条/展开全部] + 刷新 + 批量操作[迁移/删除]）=====
     var sessionsState = {
       uid: undefined, currentUid: '', range: 'all', minBytes: 0, totalBytes: null, list: [], spaces: [], selected: {}, wsExpanded: {}, accounts: [],
-      batchMode: false, autoCopy: null, autoCopyAll: false, autoSyncAutomations: false, autoSyncAutomationsBusy: false, autoCopyJob: null, autoCopyPollTimer: null,
+      batchMode: false, autoCopy: null, autoCopyAll: false, autoSyncAutomations: false, autoSyncAutomationsBusy: false, officialScope: 'per-account', officialAutomations: null, officialScopeBusy: false, officialTasks: [], officialAccounts: [], officialTaskQuery: '', officialTaskExpanded: {}, officialNewCount: 0, officialBadgeAt: 0, officialTaskBusy: false, officialTaskSupported: true, autoCopyJob: null, autoCopyPollTimer: null,
       sharedPool: null, sharedPoolBusy: false, restoreBackupBusy: false, ownership: null,
       searchQuery: '', searchResults: [], searchState: '', searchMode: '', searchIndexed: 0, searchSessions: 0, searchHitTotal: 0, searchTimer: null, searchSerial: 0, searching: false
     };
@@ -18893,6 +18942,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         '<button class="wbs-sess-bbtn wbs-sess-done" type="button" id="wbs-sess-done">取消</button>' +
         '</div>' +
         '</div>' +
+        '<div class="wbs-sess-official-scope" id="wbs-sess-official-scope" hidden>' +
+        '<span class="wbs-sess-flabel">执行范围</span>' +
+        '<div class="wbs-usage-segment wbs-sess-seg" id="wbs-sess-official-scope-seg" role="group" aria-label="定时任务执行范围">' +
+        '<button class="wbs-sess-seg-btn active" type="button" data-official-scope="per-account" aria-pressed="true">每个账号各执行一次</button>' +
+        '<button class="wbs-sess-seg-btn" type="button" data-official-scope="once" aria-pressed="false">任一账号执行过就跳过</button>' +
+        '</div>' +
+        '<button class="wbs-sess-bbtn wbs-sess-official-list" type="button" id="wbs-sess-official-list">' +
+        '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6 4h8M6 8h8M6 12h8M2.6 4h.01M2.6 8h.01M2.6 12h.01"/></svg>' +
+        '<span>会话任务列表</span><span class="wbs-sess-newdot" id="wbs-sess-official-new" hidden></span></button>' +
+        '</div>' +
         '<div class="wbs-modal-mask wbs-modal-mask-panel wbs-sess-export-progress" id="wbs-sess-export-progress" hidden>' +
         '<div class="wbs-modal wbs-sess-export-dialog" role="dialog" aria-modal="true" aria-labelledby="wbs-export-title" aria-describedby="wbs-export-detail">' +
         '<div class="wbs-modal-title" id="wbs-export-title" data-export-title></div>' +
@@ -18925,6 +18984,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (now - sessionsSilentLastPoll < wbsLitePollGap(5000)) return;
         sessionsSilentLastPoll = now;
         refreshSessionsSilently();
+        // 新建定时任务的提示搭同一条心跳：最长晚一分钟出现，不另开定时器。
+        if (typeof refreshOfficialTaskBadge === 'function') refreshOfficialTaskBadge();
       }, 5000);
       loadAutomationSyncSetting();
       pollActiveSessionCopyJob();
@@ -19271,6 +19332,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         return;
       }
       toast('正在切换到会话所属账号…', false, root);
+      // 定时任务会在哪个账号重跑，由「会话任务列表」的新增提示负责，切号本身不拦截。
       api('/api/switch', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ uid: owner, reload: true }),
@@ -19344,7 +19406,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     function loadAutomationSyncSetting() {
       api('/api/automations/auto-sync').then(function (result) {
         sessionsState.autoSyncAutomations = !!(result && result.enabled);
+        sessionsState.officialScope = result && result.officialScope === 'once' ? 'once' : 'per-account';
+        sessionsState.officialAutomations = !!(result && result.officialAutomations);
         updateAutomationSyncButton();
+        refreshOfficialTaskBadge(true);
       }).catch(function () { updateAutomationSyncButton(); });
     }
 
@@ -19722,6 +19787,64 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       button.disabled = !!sessionsState.batchMode || !!sessionsState.autoSyncAutomationsBusy;
       button.classList.toggle('active', enabled);
       button.setAttribute('aria-checked', enabled ? 'true' : 'false');
+      updateOfficialScopeRow();
+    }
+    function updateOfficialScopeRow() {
+      if (!sessionsPane) return;
+      var row = sessionsPane.querySelector('#wbs-sess-official-scope');
+      if (!row) return;
+      // 只有官方定时任务才有这份列表；任务窗口在关闭同步时也能打开，所以整行
+      // 只按能力显示，执行范围分段控件才跟着同步开关走。
+      row.hidden = !sessionsState.officialAutomations;
+      var seg = row.querySelector('#wbs-sess-official-scope-seg');
+      if (seg) seg.hidden = !sessionsState.autoSyncAutomations;
+      var label = row.querySelector('.wbs-sess-flabel');
+      if (label) label.hidden = !sessionsState.autoSyncAutomations;
+      var buttons = row.querySelectorAll('[data-official-scope]');
+      for (var i = 0; i < buttons.length; i++) {
+        var on = buttons[i].getAttribute('data-official-scope') === sessionsState.officialScope;
+        buttons[i].classList.toggle('active', on);
+        buttons[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+        buttons[i].disabled = !!sessionsState.officialScopeBusy;
+      }
+      updateOfficialTaskNewBadge();
+    }
+    // 未查看标记：没进过会话任务列表的组在按钮上挂个数字，不弹窗、不打断。
+    function updateOfficialTaskNewBadge() {
+      var badge = sessionsPane && sessionsPane.querySelector('#wbs-sess-official-new');
+      if (!badge) return;
+      var count = Number(sessionsState.officialNewCount) || 0;
+      badge.hidden = !(count > 0 && sessionsState.officialAutomations);
+      badge.textContent = count > 0 ? String(count) : '';
+      if (count > 0) {
+        badge.setAttribute('title', wbsTranslateString('{count} 个定时任务还没看过，点此设置执行范围', WBS_LANGUAGE).replace('{count}', String(count)));
+      } else {
+        badge.removeAttribute('title');
+      }
+    }
+    function setOfficialScope(scope) {
+      var next = scope === 'once' ? 'once' : 'per-account';
+      if (sessionsState.officialScopeBusy || next === sessionsState.officialScope) return;
+      var previous = sessionsState.officialScope;
+      sessionsState.officialScope = next;
+      sessionsState.officialScopeBusy = true;
+      updateOfficialScopeRow();
+      api('/api/automations/auto-sync', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled: !!sessionsState.autoSyncAutomations, officialScope: next }),
+      }).then(function (response) {
+        sessionsState.autoSyncAutomations = !!(response && response.enabled);
+        sessionsState.officialScope = response && response.officialScope === 'once' ? 'once' : 'per-account';
+        sessionsState.officialScopeBusy = false;
+        updateAutomationSyncButton();
+        toast(sessionsState.officialScope === 'once' ? '已改为任一账号执行过就跳过' : '已改为每个账号各执行一次', false, root);
+      }).catch(function (e) {
+        sessionsState.officialScope = previous;
+        sessionsState.officialScopeBusy = false;
+        updateAutomationSyncButton();
+        toast('同步定时任务设置失败: ' + (e.message || e), true, root);
+      });
     }
     function toggleAutomationSync(enabled) {
       var button = sessionsPane && sessionsPane.querySelector('#wbs-sess-auto-automations');
@@ -19745,6 +19868,327 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         updateAutomationSyncButton();
         toast('同步定时任务设置失败: ' + (e.message || e), true, root);
       });
+    }
+    /* ---------- 官方定时任务窗口 ---------- */
+    // 面板作用域里没有全局 t()，这里自带翻译入口。
+    function officialTaskTr(value) { return wbsTranslateString(value, WBS_LANGUAGE); }
+    function officialTaskTime(ms) {
+      if (typeof ms !== 'number' || !isFinite(ms)) return '';
+      var date = new Date(ms);
+      if (isNaN(date.getTime())) return '';
+      return date.toLocaleString(WBS_LANGUAGE === 'en' ? 'en-US' : 'zh-CN', {
+        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+      });
+    }
+    // 只做展示用的时间描述，不参与调度判定；判定一律在 automation-schedule.js。
+    function officialTaskScheduleText(group) {
+      var tr = officialTaskTr;
+      if (String(group.scheduleType || '') === 'once') {
+        var at = typeof group.scheduledAt === 'number' ? group.scheduledAt
+          : (group.scheduledAt ? Date.parse(group.scheduledAt) : NaN);
+        return tr('仅一次') + (isFinite(at) ? ' ' + officialTaskTime(at) : '');
+      }
+      var rrule = String(group.rrule || '');
+      var hour = /BYHOUR=(\d{1,2})/.exec(rrule);
+      var minute = /BYMINUTE=(\d{1,2})/.exec(rrule);
+      var clock = hour
+        ? ('0' + hour[1]).slice(-2) + ':' + (minute ? ('0' + minute[1]).slice(-2) : '00')
+        : '';
+      var text = tr('自定义时间');
+      if (/FREQ=HOURLY/.test(rrule)) text = tr('每小时');
+      else if (/FREQ=DAILY/.test(rrule)) text = tr('每天');
+      else if (/FREQ=WEEKLY/.test(rrule)) text = tr('每周');
+      else if (/FREQ=MONTHLY/.test(rrule)) text = tr('每月');
+      else if (/FREQ=YEARLY/.test(rrule)) text = tr('每年');
+      return clock ? text + ' ' + clock : text;
+    }
+    function officialTaskMask() {
+      if (!sessionsPane) return null;
+      var mask = sessionsPane.querySelector('#wbs-oat-mask');
+      if (mask) return mask;
+      mask = document.createElement('div');
+      mask.id = 'wbs-oat-mask';
+      mask.className = 'wbs-modal-mask wbs-modal-mask-panel';
+      mask.hidden = true;
+      mask.innerHTML = '<div class="wbs-modal wbs-oat-modal" role="dialog" aria-modal="true" aria-labelledby="wbs-oat-title">' +
+        '<div class="wbs-oat-head"><div class="wbs-oat-heading"><div class="wbs-modal-title" id="wbs-oat-title">会话任务列表</div><div class="wbs-oat-sub" id="wbs-oat-sub"></div></div>' +
+        '<button class="wbs-oat-close" type="button" id="wbs-oat-close" title="关闭" aria-label="关闭"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>' +
+        '<div class="wbs-oat-bar"><input class="wbs-oat-search" id="wbs-oat-search" type="search" placeholder="搜索任务" aria-label="搜索任务">' +
+        '<div class="wbs-oat-bulk" id="wbs-oat-bulk" role="group" aria-label="批量设置执行范围">' +
+        '<button class="wbs-oat-bulk-btn" type="button" data-oat-bulk="per-account">全部每账号</button>' +
+        '<button class="wbs-oat-bulk-btn" type="button" data-oat-bulk="once">全部只跑一次</button></div></div>' +
+        '<div class="wbs-oat-list" id="wbs-oat-list"></div>' +
+        '</div>';
+      sessionsPane.appendChild(mask);
+      mask.addEventListener('click', function (event) {
+        var target = event.target;
+        if (target === mask) { closeOfficialTaskWindow(); return; }
+        if (!target || !target.closest) return;
+        var scopeHit = target.closest('[data-oat-scope]');
+        if (scopeHit) {
+          setOfficialTaskScope(scopeHit.getAttribute('data-oat-id'), scopeHit.getAttribute('data-oat-scope'));
+          return;
+        }
+        var delHit = target.closest('[data-oat-del]');
+        if (delHit) { confirmOfficialTaskDelete(delHit.getAttribute('data-oat-del')); return; }
+        var bulkHit = target.closest('[data-oat-bulk]');
+        if (bulkHit) { applyOfficialTaskBulk(bulkHit.getAttribute('data-oat-bulk')); return; }
+        var moreHit = target.closest('[data-oat-more]');
+        if (moreHit) {
+          var moreId = moreHit.getAttribute('data-oat-more');
+          sessionsState.officialTaskExpanded = sessionsState.officialTaskExpanded || {};
+          var next = !sessionsState.officialTaskExpanded[moreId];
+          if (next) sessionsState.officialTaskExpanded[moreId] = true;
+          else delete sessionsState.officialTaskExpanded[moreId];
+          renderOfficialTasks();
+        }
+      });
+      mask.querySelector('#wbs-oat-close').addEventListener('click', closeOfficialTaskWindow);
+      mask.querySelector('#wbs-oat-search').addEventListener('input', function (event) {
+        sessionsState.officialTaskQuery = String(event.target.value || '');
+        renderOfficialTasks();
+      });
+      mask.__wbsKeyHandler = function (event) { if (event.key === 'Escape') closeOfficialTaskWindow(); };
+      document.addEventListener('keydown', mask.__wbsKeyHandler, true);
+      return mask;
+    }
+    function officialTaskAccountLabel(uid) {
+      var masked = accountMaskOn();
+      // 与账号卡片同一口径：本地账号里备注优先、其次手机号，官方脱敏昵称不顶到
+      // 名称上；这里拿不到本地账号时才退回官方任务的账号表。
+      var local = null;
+      var localList = sessionsState.accounts || [];
+      for (var l = 0; l < localList.length; l++) {
+        if (localList[l] && String(localList[l].uid) === String(uid)) { local = localList[l]; break; }
+      }
+      if (local) return accountDisplayName(local, masked);
+      var accounts = sessionsState.officialAccounts || [];
+      var label = '';
+      for (var i = 0; i < accounts.length; i++) {
+        if (accounts[i] && accounts[i].uid === uid) { label = String(accounts[i].name || uid); break; }
+      }
+      if (!label) label = String(uid || '').slice(0, 8);
+      return masked ? maskAccountLabel(label) : label;
+    }
+    function renderOfficialTasks() {
+      if (!sessionsPane) return;
+      var mask = sessionsPane.querySelector('#wbs-oat-mask');
+      if (!mask) return;
+      var tr = officialTaskTr;
+      var groups = sessionsState.officialTasks || [];
+      var query = String(sessionsState.officialTaskQuery || '').trim().toLowerCase();
+      var visible = query
+        ? groups.filter(function (group) { return String(group.name || '').toLowerCase().indexOf(query) >= 0; })
+        : groups;
+      var busy = !!sessionsState.officialTaskBusy;
+      var accounts = sessionsState.officialAccounts || [];
+      var sub = mask.querySelector('#wbs-oat-sub');
+      // 副标题只报数量：分段之间靠间距区分，不用「·」拼接，也不再解释只跑一次有几条。
+      var bits = ['<span>' + esc(tr('共 {count} 个任务').replace('{count}', String(groups.length))) + '</span>'];
+      if (accounts.length) bits.push('<span>' + esc(tr('{count} 个账号').replace('{count}', String(accounts.length))) + '</span>');
+      if (!sessionsState.autoSyncAutomations) bits.push('<span class="wbs-oat-sub-note">' + esc(tr('执行范围需要开启同步后生效')) + '</span>');
+      sub.innerHTML = bits.join('');
+      var bulkButtons = mask.querySelectorAll('[data-oat-bulk]');
+      for (var b = 0; b < bulkButtons.length; b++) bulkButtons[b].disabled = busy || !groups.length;
+      var list = mask.querySelector('#wbs-oat-list');
+      if (!groups.length) {
+        list.innerHTML = '<div class="wbs-oat-empty">' + esc(tr('暂无定时任务')) + '</div>';
+        return;
+      }
+      if (!visible.length) {
+        list.innerHTML = '<div class="wbs-oat-empty">' + esc(tr('没有匹配的任务')) + '</div>';
+        return;
+      }
+      list.innerHTML = visible.map(function (group) {
+        var scope = group.scope === 'once' ? 'once' : 'per-account';
+        var id = escAttr(group.id);
+        var accounts = group.accounts || [];
+        var groupNext = typeof group.nextRunAt === 'number' ? group.nextRunAt : null;
+        var expanded = !!(sessionsState.officialTaskExpanded || {})[group.id];
+        // 账号名一多就铺满整行，默认只列 3 个，需要时再展开。
+        var LIMIT = 3;
+        var shown = expanded ? accounts : accounts.slice(0, LIMIT);
+        var accountChips = shown.map(function (item) {
+          return '<span class="wbs-oat-acc" title="' + escAttr(officialTaskAccountLabel(item.uid)) + '">' + esc(officialTaskAccountLabel(item.uid)) + '</span>';
+        }).join('');
+        var moreLabel = expanded && accounts.length > 3
+          ? tr('收起')
+          : tr('展开 {count} 个账号').replace('{count}', String(accounts.length));
+        var more = accounts.length > shown.length || (expanded && accounts.length > 3)
+          ? '<button class="wbs-oat-more" type="button" data-oat-more="' + id + '">' + esc(moreLabel) + '</button>'
+          : '';
+        var meta = '<span class="wbs-oat-chip is-schedule">' + esc(officialTaskScheduleText(group)) + '</span>' +
+          (groupNext ? '<span class="wbs-oat-chip is-next">' + esc(tr('下次执行') + ' ' + officialTaskTime(groupNext)) + '</span>' : '') +
+          (group.isNew ? '<span class="wbs-oat-chip is-new">' + esc(tr('未读')) + '</span>' : '');
+        var badge = group.running ? '<span class="wbs-oat-badge">' + esc(tr('正在执行')) + '</span>' : '';
+        return '<div class="wbs-oat-row" data-oat-row="' + id + '" data-wbs-i18n-skip="1">' +
+          '<div class="wbs-oat-top">' +
+          '<div class="wbs-oat-name" title="' + escAttr(group.name) + '">' + esc(group.name) + badge + '</div>' +
+          '<div class="wbs-oat-actions">' +
+          '<div class="wbs-usage-segment wbs-oat-seg" role="group" aria-label="' + escAttr(tr('任务执行范围')) + '">' +
+          '<button class="wbs-sess-seg-btn' + (scope === 'per-account' ? ' active' : '') + '" type="button" data-oat-id="' + id + '" data-oat-scope="per-account" aria-pressed="' + (scope === 'per-account' ? 'true' : 'false') + '"' + (busy ? ' disabled' : '') + '>' + esc(tr('每账号')) + '</button>' +
+          '<button class="wbs-sess-seg-btn' + (scope === 'once' ? ' active' : '') + '" type="button" data-oat-id="' + id + '" data-oat-scope="once" aria-pressed="' + (scope === 'once' ? 'true' : 'false') + '"' + (busy ? ' disabled' : '') + '>' + esc(tr('只跑一次')) + '</button>' +
+          '</div>' +
+          '<button class="wbs-oat-del" type="button" data-oat-del="' + id + '" title="' + escAttr(tr('删除任务')) + '" aria-label="' + escAttr(tr('删除任务')) + '"' + (busy ? ' disabled' : '') + '>' +
+          '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>' +
+          '</div></div>' +
+          '<div class="wbs-oat-meta">' + meta + '</div>' +
+          (accounts.length ? '<div class="wbs-oat-accounts">' + accountChips + more + '</div>' : '') +
+          '</div>';
+      }).join('');
+    }
+    function refreshOfficialTasks() {
+      return api('/api/official-automations').then(function (result) {
+        sessionsState.officialTasks = (result && result.groups) || [];
+        sessionsState.officialAccounts = (result && result.accounts) || [];
+        sessionsState.officialTaskSupported = !!(result && result.supported);
+        // 列表接口自己就能证明这个产品有没有官方任务表：自动同步设置那次请求失败
+        // 也不该让红点永远出不来。
+        if (sessionsState.officialTaskSupported) sessionsState.officialAutomations = true;
+        sessionsState.officialNewCount = Number(result && result.newCount) || 0;
+        if (result && result.scope === 'once') sessionsState.officialScope = 'once';
+        else if (result && result.scope === 'per-account') sessionsState.officialScope = 'per-account';
+        // 这一份请求成功本身就证明产品有官方任务表，入口行必须跟着出现：
+        // 自动同步设置那次请求失败时不能把入口永久藏住。
+        updateOfficialScopeRow();
+        return result;
+      });
+    }
+    // 打开会话页时静默拉一次，只为了按钮上的新增数字；60 秒内不重复请求。
+    function refreshOfficialTaskBadge(force) {
+      if (!sessionsPane) return Promise.resolve();
+      // 只跟「官方任务可用」有关，跟同步开关无关：关掉同步不该顺手把没看过的红点清掉。
+      // null 表示还没问过，仍然要试一次；只有确认不支持才停。
+      if (sessionsState.officialAutomations === false) {
+        sessionsState.officialNewCount = 0;
+        updateOfficialTaskNewBadge();
+        return Promise.resolve();
+      }
+      var now = Date.now();
+      if (!force && sessionsState.officialBadgeAt && now - sessionsState.officialBadgeAt < 60000) return Promise.resolve();
+      sessionsState.officialBadgeAt = now;
+      // 只刷新数字；清除标记只发生在真正打开任务窗口时，否则一进会话页
+      // 就把「有新增」冲掉，等于没提示。
+      return refreshOfficialTasks().catch(function () {});
+    }
+    function markOfficialTasksSeen() {
+      // 先按手上的数据渲染一次：已读请求失败也不该让列表空白。
+      renderOfficialTasks();
+      return api('/api/official-automations/ack', { method: 'POST' }).then(function () {
+        sessionsState.officialNewCount = 0;
+        (sessionsState.officialTasks || []).forEach(function (group) { group.isNew = false; });
+        updateOfficialTaskNewBadge();
+        renderOfficialTasks();
+      }).catch(function () {});
+    }
+    function openOfficialTaskWindow() {
+      if (sessionsState.officialAutomations === false) return;
+      var mask = officialTaskMask();
+      if (!mask) return;
+      mask.hidden = false;
+      renderOfficialTasks();
+      refreshOfficialTasks().then(function () {
+        updateOfficialScopeRow();
+        // 列表读成功就写已读水位，水位停在 0 时新增永远标不出来，用户会以为
+        // 提示坏了。清标记只发生在这里，进会话页不动它。
+        markOfficialTasksSeen();
+      }).catch(function (e) {
+        toast('读取定时任务失败 ' + (e.message || e), true, root);
+      });
+    }
+    function closeOfficialTaskWindow() {
+      if (!sessionsPane) return;
+      var mask = sessionsPane.querySelector('#wbs-oat-mask');
+      if (mask) mask.hidden = true;
+      sessionsState.officialTaskQuery = '';
+      if (mask) {
+        var search = mask.querySelector('#wbs-oat-search');
+        if (search) search.value = '';
+      }
+    }
+    function finishOfficialTaskChange(message, error) {
+      sessionsState.officialTaskBusy = false;
+      updateOfficialScopeRow();
+      if (error) {
+        toast(message + ' ' + (error.message || error), true, root);
+        renderOfficialTasks();
+        return;
+      }
+      refreshOfficialTasks().then(function () {
+        renderOfficialTasks();
+        if (message) toast(message, false, root);
+      }).catch(function (e) {
+        renderOfficialTasks();
+        toast(message + ' ' + (e.message || e), true, root);
+      });
+    }
+    function setOfficialTaskScope(groupId, scope) {
+      if (!groupId || sessionsState.officialTaskBusy) return;
+      // 只有两个取值，点哪个就是哪个，不再保留「跟随默认」这条清除路径。
+      var next = scope === 'once' ? 'once' : 'per-account';
+      sessionsState.officialTaskBusy = true;
+      renderOfficialTasks();
+      api('/api/official-automations/scope', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ groupId: groupId, scope: next }),
+      }).then(function () {
+        finishOfficialTaskChange(next === 'once' ? '已改为只跑一次' : '已改为每账号执行一次');
+      }).catch(function (e) {
+        finishOfficialTaskChange('设置执行范围失败', e);
+      });
+    }
+    function applyOfficialTaskBulk(scope) {
+      var groups = sessionsState.officialTasks || [];
+      if (!groups.length || sessionsState.officialTaskBusy) return;
+      sessionsState.officialTaskBusy = true;
+      renderOfficialTasks();
+      api('/api/official-automations/scope', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          groups: groups.map(function (group) { return { groupId: group.id, scope: scope === 'once' ? 'once' : 'per-account' }; }),
+        }),
+      }).then(function () {
+        finishOfficialTaskChange(scope === 'once' ? '已全部改为只跑一次' : '已全部改为每账号执行一次');
+      }).catch(function (e) {
+        finishOfficialTaskChange('批量设置执行范围失败', e);
+      });
+    }
+    function confirmOfficialTaskDelete(groupId) {
+      if (!sessionsPane || !groupId || sessionsState.officialTaskBusy) return;
+      var group = (sessionsState.officialTasks || []).filter(function (item) { return item.id === groupId; })[0];
+      if (!group) return;
+      var tr = officialTaskTr;
+      var titleEl = sessionsPane.querySelector('#wbs-sess-modal-title');
+      var body = sessionsPane.querySelector('#wbs-sess-modal-body');
+      var okBtn = sessionsPane.querySelector('#wbs-sess-modal-ok');
+      if (!titleEl || !body || !okBtn) return;
+      titleEl.textContent = tr('删除定时任务');
+      body.innerHTML = '<div class="wbs-oat-confirm-name" data-wbs-i18n-skip="1">' + esc(group.name || '') + '</div>' +
+        '<div class="wbs-oat-confirm-note">' + esc(tr('删除后所有账号里的副本一起移除，任务不再执行。')) + '</div>';
+      okBtn.textContent = tr('删除');
+      okBtn.classList.add('wbs-modal-danger');
+      okBtn.disabled = false;
+      showSessModal(true);
+      okBtn.onclick = function () {
+        okBtn.disabled = true;
+        sessionsState.officialTaskBusy = true;
+        api('/api/official-automations/delete', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ groupId: groupId }),
+        }).then(function (result) {
+          showSessModal(false);
+          okBtn.classList.remove('wbs-modal-danger');
+          finishOfficialTaskChange('已删除定时任务');
+          if (result && result.deleted) sessionsState.officialTaskBusy = false;
+        }).catch(function (e) {
+          showSessModal(false);
+          okBtn.classList.remove('wbs-modal-danger');
+          finishOfficialTaskChange('删除任务失败', e);
+        });
+      };
     }
     function toggleAutoCopyAll(enabled) {
       var button = sessionsPane && sessionsPane.querySelector('#wbs-sess-auto-all');
@@ -20235,6 +20679,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         autoAutomationBtn.addEventListener('click', function () {
           toggleAutomationSync(autoAutomationBtn.getAttribute('aria-checked') !== 'true');
         });
+      }
+      var officialScopeSeg = sessionsPane.querySelector('#wbs-sess-official-scope-seg');
+      if (officialScopeSeg) {
+        officialScopeSeg.addEventListener('click', function (event) {
+          var hit = event.target && event.target.closest ? event.target.closest('[data-official-scope]') : null;
+          if (!hit || hit.disabled) return;
+          setOfficialScope(hit.getAttribute('data-official-scope'));
+        });
+      }
+      var officialTaskListBtn = sessionsPane.querySelector('#wbs-sess-official-list');
+      if (officialTaskListBtn) {
+        officialTaskListBtn.addEventListener('click', function () { openOfficialTaskWindow(); });
       }
       var sharedPoolBtn = sessionsPane.querySelector('#wbs-sess-shared-pool');
       if (sharedPoolBtn) {
@@ -29591,7 +30047,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         String(account.uin || '').trim() || String(account.uid || '').trim() || '(未命名)';
       if (!masked) return label;
       // 手机号按账号规则脱敏（155****3520）；备注/昵称仍按姓名规则脱敏。
-      return /^\d{6,}$/.test(label) ? maskAccountId(label) : maskAccountName(label);
+      return maskAccountLabel(label);
     }
 
     // 账号设置弹窗里的账号标识。接口 /api/persona/settings 只回传 uid 与 nickname，
@@ -29634,6 +30090,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         return s.replace(/\d/g, '*');
       }
       return maskAccountName(s);
+    }
+
+    // 脱敏开关是账号页那一个（同 profile 存在 localStorage），其它页面只读它：
+    // 账号页点了眼睛这里跟着脱敏，没点就不脱敏，不另存第二份状态。
+    function accountMaskOn() {
+      try { return localStorage.getItem(WBS_ACCOUNT_MASK_KEY) === '1'; } catch (_) { return false; }
+    }
+
+    // 手机号走账号规则（155****3520），备注与昵称走姓名规则；官方已经脱敏过的
+    // 串保持原样，再脱一层只会丢信息。
+    function maskAccountLabel(label) {
+      var s = String(label == null ? '' : label).trim();
+      if (!s) return s;
+      if (looksOfficiallyMasked(s)) return s;
+      return /^\d{6,}$/.test(s) ? maskAccountId(s) : maskAccountName(s);
     }
 
     // 眼睛按钮 + 卡片文本联动：恢复上次选择，点击切换脱敏/明文
@@ -31732,6 +32203,59 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-sess-seg-btn:hover{color:var(--wb-color-text-primary,#1f1f1f)}',
     '.wbs-sess-seg-btn.active{background:var(--wb-button-primary-bg,#1f1f1f);color:var(--wb-button-primary-fg,#fff);box-shadow:0 1px 4px rgba(0,0,0,.2)}',
     '.wbs-sess-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px}',
+    '.wbs-sess-official-scope{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 8px}',
+    '.wbs-sess-official-scope[hidden]{display:none!important}',
+    '.wbs-sess-official-scope .wbs-sess-flabel{width:auto;white-space:nowrap}',
+    '.wbs-sess-official-scope .wbs-sess-seg{padding:2px;border-radius:9px;background:var(--wb-bg-tertiary,#f2f3f5)}',
+    '.wbs-sess-official-scope .wbs-sess-seg-btn{padding:0 10px;font-size:12px;line-height:25px}',
+    /* 列表按钮紧跟在分段控件后面，不再靠 margin-left:auto 顶到行尾 */
+    '.wbs-sess-official-scope .wbs-sess-official-list{height:29px;padding:0 10px;gap:5px;font-size:12px;color:var(--wb-color-text-secondary,#555)}',
+    '.wbs-sess-official-scope .wbs-sess-official-list svg{flex:0 0 auto;opacity:.75}',
+    '.wbs-sess-official-scope .wbs-sess-official-list:hover svg{opacity:1}',
+    '.wbs-sess-official-scope .wbs-sess-seg[hidden],.wbs-sess-official-scope .wbs-sess-flabel[hidden]{display:none!important}',
+    '#wbs-oat-mask[hidden]{display:none!important}',
+    '.wbs-modal.wbs-oat-modal{box-sizing:border-box;display:grid;grid-template-rows:auto auto minmax(0,1fr);gap:12px;width:calc(100% - 28px);max-width:660px;height:auto;max-height:min(620px,calc(100% - 24px));padding:14px;overflow:hidden}',
+    '.wbs-oat-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-height:0}',
+    '.wbs-oat-heading{display:flex;flex-direction:column;gap:3px;min-width:0}',
+    '.wbs-oat-heading .wbs-modal-title{padding:0;margin:0}',
+    '.wbs-oat-sub{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px;font-size:11.5px;color:var(--wb-icon-tertiary,#888)}',
+    '.wbs-oat-sub-note{color:#bf7a10}',
+    '.wbs-oat-close{flex:0 0 auto;display:flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:none;border-radius:8px;background:transparent;color:var(--wb-icon-secondary,#666);cursor:pointer}',
+    '.wbs-oat-close:hover{background:var(--wb-bg-tertiary,#f2f3f5)}',
+    '.wbs-oat-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}',
+    '.wbs-oat-search{flex:1 1 130px;min-width:110px;height:30px;padding:0 9px;border:1px solid var(--wb-border-subtle,#ececec);border-radius:8px;background:var(--wb-bg-popover,#fff);color:var(--wb-color-text-primary,#1f1f1f);font-size:12px;font-family:inherit;box-sizing:border-box}',
+    '.wbs-oat-bulk{display:flex;gap:6px}',
+    '.wbs-oat-bulk-btn{height:30px;padding:0 10px;border:1px solid var(--wb-border-subtle,#ececec);border-radius:8px;background:transparent;color:var(--wb-icon-secondary,#666);font-size:11.5px;font-family:inherit;cursor:pointer;transition:color .12s ease,border-color .12s ease}',
+    '.wbs-oat-bulk-btn:hover:not(:disabled){color:var(--wb-color-text-primary,#1f1f1f);border-color:var(--wb-border-default,#dcdcdc)}',
+    '.wbs-oat-bulk-btn:disabled{opacity:.5;cursor:default}',
+    '.wbs-oat-list{display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto;padding:1px 2px 1px 1px}',
+    '.wbs-oat-row{display:flex;flex-direction:column;gap:7px;padding:10px 11px;border:1px solid var(--wb-border-subtle,#ececec);border-radius:10px;background:color-mix(in srgb,var(--wb-bg-secondary,#fff) 24%,transparent);transition:border-color .12s ease,background .12s ease}',
+    '.wbs-oat-row:hover{border-color:var(--wb-border-default,#dcdcdc);background:color-mix(in srgb,var(--wb-bg-secondary,#fff) 46%,transparent)}',
+    '.wbs-oat-row:focus-within{border-color:color-mix(in srgb,var(--wb-accent-blue,#4f86ff) 55%,transparent)}',
+    '.wbs-oat-row button:focus-visible,.wbs-oat-close:focus-visible,.wbs-oat-bulk-btn:focus-visible{outline:2px solid var(--wb-accent-blue,#4f86ff);outline-offset:1px}',
+    '.wbs-oat-top{display:flex;align-items:center;gap:8px;min-width:0}',
+    '.wbs-oat-name{flex:1 1 auto;display:flex;align-items:center;min-width:0;font-size:12.5px;font-weight:650;color:var(--wb-color-text-primary,#1f1f1f);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.wbs-oat-meta{display:flex;align-items:center;flex-wrap:wrap;gap:5px}',
+    '.wbs-oat-chip{display:inline-flex;align-items:center;height:19px;padding:0 7px;border:1px solid var(--wb-border-subtle,#ececec);border-radius:5px;background:color-mix(in srgb,var(--wb-bg-secondary,#fff) 72%,transparent);font-size:11px;line-height:1;color:var(--wb-icon-tertiary,#8a8f98);white-space:nowrap}',
+    '.wbs-oat-chip.is-schedule{font-weight:600;color:var(--wb-color-text-secondary,#555)}',
+    '.wbs-oat-chip.is-next{font-variant-numeric:tabular-nums}',
+    '.wbs-oat-accounts{display:flex;flex-wrap:wrap;align-items:center;gap:5px}',
+    '.wbs-oat-acc{display:inline-flex;align-items:center;max-width:100%;height:20px;padding:0 8px;border-radius:6px;background:color-mix(in srgb,var(--wb-bg-tertiary,#f2f3f5) 78%,transparent);font-size:11px;color:var(--wb-color-text-secondary,#555);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.wbs-oat-more{height:20px;padding:0 6px;border:none;border-radius:6px;background:transparent;color:var(--wb-icon-secondary,#666);font-size:11px;font-family:inherit;cursor:pointer}',
+    '.wbs-oat-more:hover{color:var(--wb-color-text-primary,#1f1f1f);text-decoration:underline}',
+    '.wbs-oat-actions{flex:0 0 auto;display:flex;align-items:center;gap:6px}',
+    '.wbs-oat-seg{padding:2px;border-radius:8px;background:var(--wb-bg-tertiary,#f2f3f5)}',
+    '.wbs-oat-seg .wbs-sess-seg-btn{padding:0 8px;font-size:12px;line-height:24px}',
+    '.wbs-oat-del{display:flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:none;border-radius:7px;background:transparent;color:var(--wb-icon-secondary,#666);cursor:pointer}',
+    '.wbs-oat-del:hover:not(:disabled){background:color-mix(in srgb,#e5484d 14%,transparent);color:#e5484d}',
+    '.wbs-oat-del:disabled{opacity:.5;cursor:default}',
+    '.wbs-oat-badge{margin-left:6px;padding:0 5px;border-radius:5px;background:color-mix(in srgb,var(--wb-button-primary-bg,#1f1f1f) 10%,transparent);color:var(--wb-icon-secondary,#666);font-size:11px;font-weight:600}',
+    '.wbs-oat-empty{display:flex;align-items:center;justify-content:center;min-height:140px;color:var(--wb-icon-tertiary,#888);font-size:12px}',
+    '.wbs-oat-confirm-name{font-size:12px;font-weight:650;color:var(--wb-color-text-primary,#1f1f1f);overflow-wrap:anywhere}',
+    '.wbs-oat-confirm-note{margin-top:4px;font-size:11px;line-height:1.5;color:var(--wb-icon-tertiary,#888)}',
+    '.wbs-oat-chip.is-new{border-color:transparent;background:#e5484d;color:#fff;font-weight:600}',
+    '.wbs-sess-newdot{display:inline-flex;align-items:center;justify-content:center;min-width:14px;height:14px;margin-left:1px;padding:0 4px;border-radius:999px;background:#e5484d;color:#fff;font-size:9px;font-weight:700;line-height:1}',
+    '.wbs-sess-newdot[hidden]{display:none!important}',
     '.wbs-sess-export-progress{padding:16px;box-sizing:border-box;pointer-events:auto;font:12px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}.wbs-sess-export-progress[hidden],.wbs-sess-export-progress [hidden]{display:none!important}.wbs-modal.wbs-sess-export-dialog{box-sizing:border-box;width:380px;max-width:100%;max-height:100%;overflow:auto}.wbs-sess-export-dialog progress{display:block;width:100%;height:5px;margin:7px 0;accent-color:var(--wb-button-primary-bg)}.wbs-sess-export-dialog [data-export-detail]{overflow-wrap:anywhere;white-space:pre-wrap;color:var(--wb-color-text-secondary)}.wbs-sess-export-dialog .wbs-modal-actions{flex-wrap:wrap}',
     '.wbs-sess-copy-progress{box-sizing:border-box;margin:0 0 8px;padding:9px 10px;border:1px solid var(--wb-border-default,#e5e5e5);border-radius:9px;background:color-mix(in srgb,var(--wb-bg-secondary,#fff) 82%,transparent);box-shadow:0 2px 8px rgba(0,0,0,.04)}',
     '.wbs-sess-copy-progress[hidden]{display:none!important}.wbs-sess-copy-head{display:flex;align-items:center;gap:6px;min-width:0}.wbs-sess-copy-icon{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;flex:0 0 20px;border-radius:6px;background:color-mix(in srgb,var(--wb-button-primary-bg,#1f1f1f) 9%,transparent);color:var(--wb-button-primary-bg,#1f1f1f)}.wbs-sess-copy-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:650;color:var(--wb-color-text-primary,#1f1f1f)}',

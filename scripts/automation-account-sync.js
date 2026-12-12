@@ -41,9 +41,15 @@ function isScheduledTask(task) {
 function readAutomationSyncSettings(dataDir) {
   try {
     const value = JSON.parse(fs.readFileSync(path.join(dataDir, SETTINGS_FILE), 'utf8'));
-    return { enabled: value && value.enabled === true };
+    return {
+      enabled: value && value.enabled === true,
+      // 老版本只写了 enabled；缺省按「每个账号各执行一次」保持原有行为。
+      officialScope: value && value.officialScope === 'once' ? 'once' : 'per-account',
+      // 上一次在面板里看过官方任务列表的时间；比它更晚登记的同步组算「新增」。
+      officialAckAt: Number(value && value.officialAckAt) > 0 ? Number(value.officialAckAt) : 0,
+    };
   } catch (_) {
-    return { enabled: false };
+    return { enabled: false, officialScope: 'per-account', officialAckAt: 0 };
   }
 }
 
@@ -56,13 +62,38 @@ function readBuiltinTaskIds(dataDir) {
   }
 }
 
-function writeAutomationSyncSettings(dataDir, enabled) {
+function writeAutomationSyncSettings(dataDir, enabled, officialScope) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const current = readAutomationSyncSettings(dataDir);
+  // 只接受两个明确取值；缺省时保留已有设置，避免旧面板保存开关把执行范围冲掉。
+  const scope = officialScope === 'once' || officialScope === 'per-account'
+    ? officialScope
+    : current.officialScope;
+  const file = path.join(dataDir, SETTINGS_FILE);
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify({
+    enabled: enabled === true,
+    officialScope: scope,
+    officialAckAt: current.officialAckAt,
+  }, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  return { enabled: enabled === true, officialScope: scope, officialAckAt: current.officialAckAt };
+}
+
+// 打开官方任务列表就算看过：把「已读水位」推到当前时间，卡片上的新增标记消失。
+function markOfficialAutomationsSeen(dataDir, at) {
+  const current = readAutomationSyncSettings(dataDir);
+  const stamp = Number(at) > 0 ? Number(at) : Date.now();
   fs.mkdirSync(dataDir, { recursive: true });
   const file = path.join(dataDir, SETTINGS_FILE);
   const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify({ enabled: enabled === true }, null, 2) + '\n', { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({
+    enabled: current.enabled,
+    officialScope: current.officialScope,
+    officialAckAt: stamp,
+  }, null, 2) + '\n', { mode: 0o600 });
   fs.renameSync(tmp, file);
-  return { enabled: enabled === true };
+  return { enabled: current.enabled, officialScope: current.officialScope, officialAckAt: stamp };
 }
 
 function readAccountAutomations(dataDir, uid) {
@@ -184,6 +215,7 @@ module.exports = {
   selectScheduledTaskAccount,
   readAutomationSyncSettings,
   writeAutomationSyncSettings,
+  markOfficialAutomationsSeen,
   readAccountAutomations,
   readAccountAutomationsForDisplay,
   countScopedTasks,

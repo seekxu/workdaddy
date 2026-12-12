@@ -317,6 +317,7 @@ const {
   isScheduledTask: automationIsScheduledTask,
   readAutomationSyncSettings,
   writeAutomationSyncSettings,
+  markOfficialAutomationsSeen,
   syncAutomationsToAccount,
   moveAutomationsToAccount,
   scopeTaskToAccount,
@@ -724,8 +725,8 @@ const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.exis
 // #507: explicit cleanup of old Windows client temp files, only before a verified cold launch.
 // 1.2.81：在共享目标分支加入视频壁纸及失败重试、主题路径边界修复。
 // 1.2.85：成长计划连续登录奖励支持在面板内直接领取到对应账号。
-const DAEMON_VERSION = '5.2.0.10';
-const DAEMON_BUILD_ID = 'release-5.2.0.10-official-space-groups';
+const DAEMON_VERSION = '5.2.0.11';
+const DAEMON_BUILD_ID = 'release-5.2.0.11-official-space-groups';
 // 进程启动时刻：面板重启等待用它和 pid 一起判断「服务确实换了一个进程」。
 // 只比版本号会在同版本重建包（版本号不变）时永远判不出结果。
 const DAEMON_STARTED_AT = Date.now();
@@ -6899,6 +6900,8 @@ function automationSwitchAccount(account, options = {}) {
       releaseRendererReload = beginRendererReloadPriority();
       await preserveAccountSwitchTheme(uid);
       if (options.isCancelled && options.isCancelled()) throw new Error('任务已停止');
+      await alignOfficialAutomationWatermark(sourceUid, uid);
+      if (options.isCancelled && options.isCancelled()) throw new Error('任务已停止');
       const acct = await switchAccountForProfile(uid);
       let automationSync = { enabled: false, copied: 0, skipped: 0, total: 0 };
       let officialAutomationSync = { enabled: false, copied: 0, skipped: 0, total: 0 };
@@ -8055,6 +8058,8 @@ const officialAutomationSyncEngine = PROFILE.kind === 'workbuddy'
     dataDir: DATA_DIR,
     db: SESSION_DB,
     getAccountUids: () => listAccounts(DATA_DIR).map(account => assertSessionAccountIdentity(account.uid)),
+    // 执行范围可能随面板设置随时变化；每次同步重新读，不缓存启动时的值。
+    getScope: () => automationSyncScope(),
   })
   : null;
 const CODEBUDDY_SESSIONS = PROFILE.kind === 'codebuddy' ? createCodeBuddySessionStore({
@@ -13047,6 +13052,30 @@ function automationSyncEnabled() {
   return readAutomationSyncSettings(DATA_DIR).enabled === true;
 }
 
+function automationSyncScope() {
+  return readAutomationSyncSettings(DATA_DIR).officialScope;
+}
+
+function activeAccountUid() {
+  try {
+    return String((currentAccount() || {}).uid || '');
+  } catch (_) {
+    return '';
+  }
+}
+
+// 面板要按账号显示副本数量与名称，账号备注优先于昵称。
+function accountLabels() {
+  try {
+    return listAccounts(DATA_DIR).map((account) => ({
+      uid: String(account.uid || ''),
+      name: String(account.note || account.nickname || account.uin || account.uid || ''),
+    })).filter((item) => item.uid);
+  } catch (_) {
+    return [];
+  }
+}
+
 function syncAccountAutomations(sourceUid, targetUid) {
   return syncAutomationsToAccount(DATA_DIR, sourceUid, targetUid);
 }
@@ -13054,6 +13083,48 @@ function syncAccountAutomations(sourceUid, targetUid) {
 async function syncOfficialAccountAutomations(sourceUid, targetUid) {
   if (!officialAutomationSyncEngine) return { copied: 0, skipped: 0, total: 0 };
   return officialAutomationSyncEngine(assertSessionAccountIdentity(sourceUid), assertSessionAccountIdentity(targetUid));
+}
+
+// 全局默认或任一分组选了「任一账号执行过就跳过」，都需要走对齐。
+function officialSharedExecutionPossible() {
+  if (automationSyncScope() === 'once') return true;
+  return !!(officialAutomationSyncEngine
+    && typeof officialAutomationSyncEngine.hasSharedGroup === 'function'
+    && officialAutomationSyncEngine.hasSharedGroup());
+}
+
+// 切号前先把执行水位对齐。宿主只调度当前账号名下的副本，目标副本若还停在
+// 更早的槽位，页面重载后第一次调度就会把它当成漏跑补上。只在共享执行语义下
+// 生效，默认的每账号各跑一次完全不碰 next_run_at。
+async function alignOfficialAutomationWatermark(sourceUid, targetUid) {
+  if (!officialAutomationSyncEngine || typeof officialAutomationSyncEngine.align !== 'function') return null;
+  const source = String(sourceUid || '').trim();
+  const target = String(targetUid || '').trim();
+  if (!source || !target || source === target) return null;
+  if (!automationSyncEnabled() || !officialSharedExecutionPossible()) return null;
+  try {
+    return await officialAutomationSyncEngine.align(source);
+  } catch (error) {
+    log('[automation-sync] 切换前对齐执行水位失败: ' + error.message);
+    return null;
+  }
+}
+
+// 用户可能长期不切号，存量副本会一直停在旧槽位。启动后补一次全组核对；
+// 默认模式直接返回，不产生任何数据库写入。
+function scheduleOfficialAlignmentAfterStartup() {
+  if (!officialAutomationSyncEngine || typeof officialAutomationSyncEngine.align !== 'function') return;
+  if (!automationSyncEnabled() || !officialSharedExecutionPossible()) return;
+  const timer = setTimeout(() => {
+    Promise.resolve().then(async () => {
+      const active = currentAccount();
+      const uid = String(active && active.uid || '');
+      if (!uid) return;
+      const result = await officialAutomationSyncEngine.align(uid);
+      if (result && result.aligned) log('[automation-sync] 启动对齐推进了 ' + result.aligned + ' 个任务副本');
+    }).catch(error => log('[automation-sync] 启动对齐失败: ' + error.message));
+  }, 4000);
+  if (timer.unref) timer.unref();
 }
 
 function accountBackupFile(uid) {
@@ -16125,12 +16196,87 @@ function handleApi(req, res) {
   }
 
   if (req.method === 'GET' && p === '/api/automations/auto-sync') {
-    return json(res, 200, { ok: true, enabled: automationSyncEnabled() });
+    const settings = readAutomationSyncSettings(DATA_DIR);
+    return json(res, 200, { ok: true, enabled: settings.enabled, officialScope: settings.officialScope,
+      officialAutomations: !!officialAutomationSyncEngine });
   }
   if (req.method === 'POST' && p === '/api/automations/auto-sync') {
     return readBody(req).then((body) => {
       if (!body || typeof body.enabled !== 'boolean') return json(res, 400, { ok: false, error: '缺少定时任务同步开关状态' });
-      return json(res, 200, { ok: true, ...writeAutomationSyncSettings(DATA_DIR, body.enabled) });
+      const scope = body.officialScope === 'once' || body.officialScope === 'per-account' ? body.officialScope : undefined;
+      const saved = writeAutomationSyncSettings(DATA_DIR, body.enabled, scope);
+      // 切到「任一账号执行过就跳过」，或已有分组单独选了共享执行时，立刻对齐一次，
+      // 用户不用再切一次号才生效。
+      if (saved.enabled && officialSharedExecutionPossible()
+        && officialAutomationSyncEngine && typeof officialAutomationSyncEngine.align === 'function') {
+        const active = currentAccount();
+        const uid = String(active && active.uid || '');
+        if (uid) officialAutomationSyncEngine.align(uid).catch(error => log('[automation-sync] 保存执行范围后对齐失败: ' + error.message));
+      }
+      return json(res, 200, { ok: true, ...saved });
+    }).catch((error) => json(res, 400, { ok: false, error: error.message }));
+  }
+
+  if (req.method === 'GET' && p === '/api/official-automations') {
+    if (!officialAutomationSyncEngine || typeof officialAutomationSyncEngine.list !== 'function') {
+      return json(res, 200, { ok: true, supported: false, groups: [] });
+    }
+    return Promise.resolve()
+      .then(() => officialAutomationSyncEngine.list(activeAccountUid()))
+      .then((result) => {
+        // 「新增」= 用户上次打开这份列表之后才登记的组。水位为 0 表示从没打开过，
+        // 此时所有组都算没看过：红点只在真的进过列表后才清，刷新和重进都不该丢。
+        const ackAt = Number(readAutomationSyncSettings(DATA_DIR).officialAckAt) || 0;
+        const groups = (result.groups || []).map((group) => ({
+          ...group,
+          isNew: typeof group.firstSeenAt === 'number' && group.firstSeenAt > ackAt,
+        }));
+        return json(res, 200, {
+          ok: true,
+          supported: true,
+          syncEnabled: automationSyncEnabled(),
+          scope: automationSyncScope(),
+          accounts: accountLabels(),
+          groups,
+          newCount: groups.filter(group => group.isNew).length,
+        });
+      })
+      .catch((error) => json(res, 500, { ok: false, error: error.message }));
+  }
+  if (req.method === 'POST' && p === '/api/official-automations/ack') {
+    return json(res, 200, { ok: true, ...markOfficialAutomationsSeen(DATA_DIR) });
+  }
+  if (req.method === 'POST' && p === '/api/official-automations/scope') {
+    if (!officialAutomationSyncEngine || typeof officialAutomationSyncEngine.setGroupScope !== 'function') {
+      return json(res, 400, { ok: false, error: '当前产品不支持官方定时任务' });
+    }
+    return readBody(req).then(async (body) => {
+      const batch = Array.isArray(body && body.groups) ? body.groups : null;
+      if (batch) {
+        const entries = batch
+          .map(item => ({ groupId: String(item && item.groupId || '').trim(), scope: item && item.scope }))
+          .filter(item => item.groupId);
+        if (!entries.length) return json(res, 400, { ok: false, error: '缺少定时任务分组' });
+        const saved = await officialAutomationSyncEngine.setGroupsScope(entries, activeAccountUid());
+        return json(res, 200, { ok: true, ...saved });
+      }
+      const groupId = body && String(body.groupId || '').trim();
+      if (!groupId) return json(res, 400, { ok: false, error: '缺少定时任务分组' });
+      const scope = body.scope === 'once' || body.scope === 'per-account' ? body.scope : '';
+      const saved = await officialAutomationSyncEngine.setGroupScope(groupId, scope, activeAccountUid());
+      return json(res, 200, { ok: true, ...saved });
+    }).catch((error) => json(res, 400, { ok: false, error: error.message }));
+  }
+  if (req.method === 'POST' && p === '/api/official-automations/delete') {
+    if (!officialAutomationSyncEngine || typeof officialAutomationSyncEngine.removeGroup !== 'function') {
+      return json(res, 400, { ok: false, error: '当前产品不支持官方定时任务' });
+    }
+    return readBody(req).then(async (body) => {
+      const groupId = body && String(body.groupId || '').trim();
+      if (!groupId) return json(res, 400, { ok: false, error: '缺少定时任务分组' });
+      const removed = await officialAutomationSyncEngine.removeGroup(groupId, activeAccountUid());
+      log('[automation-sync] 删除官方定时任务 ' + groupId + '，移除 ' + removed.deleted + ' 份副本');
+      return json(res, 200, { ok: true, ...removed });
     }).catch((error) => json(res, 400, { ok: false, error: error.message }));
   }
 
@@ -16659,7 +16805,8 @@ function handleApi(req, res) {
       version: DAEMON_VERSION,
       buildId: DAEMON_BUILD_ID,
       privilege: DAEMON_PRIVILEGE,
-      profile: { id: PROFILE.id, name: PROFILE.name, kind: PROFILE.kind, mode: PROFILE.mode, capabilities: PROFILE.capabilities },
+      profile: { id: PROFILE.id, name: PROFILE.name, kind: PROFILE.kind, mode: PROFILE.mode,
+        capabilities: PROFILE.capabilities },
       // 公开分支只给「是否连上」这一个布尔；pid / 调试端口 / 调试错误都在鉴权分支补齐。
       cdp: {
         connected: cdp.connected,
@@ -19997,6 +20144,7 @@ function handleApi(req, res) {
         }
         if (sessionAccountAmbiguous(sourceUid)) currentConversationId = '';
         if (sourceUid !== uid) await preserveAccountSwitchTheme(uid);
+        await alignOfficialAutomationWatermark(sourceUid, uid);
         const acct = await switchAccountForProfile(uid);
         // 新的切号请求取代上一次的复核结论：未核实状态在本次复核完成后再置位。
         switchUnverified = null;
@@ -20499,6 +20647,7 @@ function startServer() {
       ACTUAL_PORT = port;
       writeUiPortFile(port);
       log(`[http] Web 界面: http://${HOST}:${port}  (数据目录: ${DATA_DIR})`);
+      scheduleOfficialAlignmentAfterStartup();
     });
   };
   tryListen(0);
