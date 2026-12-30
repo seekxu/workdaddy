@@ -1,0 +1,234 @@
+WorkDaddy
+Copyright (C) 2024-2026 WorkDaddy Contributors
+
+This repository is a community-maintained continuation of WorkDaddy 1.2.23.
+The upstream 1.2.23 distribution was released under AGPL-3.0-or-later; its
+original license notice is preserved unchanged at the end of this NOTICE
+(verified: the text has not been modified since this repository's initial
+import; it was previously stored as the LICENSE file, and LICENSE now carries
+the verbatim GNU AGPL v3 text so host platforms detect the license). The
+source was reconstructed from the locally installed 1.2.23 distribution and
+is maintained at https://github.com/M87shaonv/workdaddy-M87.
+
+Modifications made by the maintainer of this repository:
+- 2026-12-04: Fixed WorkBuddy 5.12+ versioned-install decryption key discovery,
+  which restored account reading and automatic login/token refresh.
+- 2026-12-04: Disabled Sentry diagnostics, usage/favorites uploads, and the
+  vendor's remote auto-update channel; this repository ships its own update
+  channel instead.
+- 2026-12-04: Removed locally queued telemetry artifacts.
+- 2026-12-10: Added macOS (.dmg) and Linux (.deb, amd64/arm64) builds, releases
+  and in-app updates for all four products; update packages are served only
+  from this repository's GitHub/CNB releases and verified by SHA-256.
+
+This program is licensed under the GNU Affero General Public License v3.0 or
+later (AGPL-3.0-or-later). The full GNU AGPL v3 text is in LICENSE and
+LICENSE.AGPL-3.0.txt; the original upstream license notice is preserved
+unchanged at the end of this NOTICE. Corresponding
+source for every distributed package is available at the repository URL above
+at no further charge, as required by AGPL section 6.
+
+WorkDaddy is an independent, non-commercial open-source project. It is not
+affiliated with, endorsed by, or sponsored by Tencent or the WorkBuddy/CodeBuddy
+teams; "WorkBuddy", "CodeBuddy" and related names, marks and assets belong to
+their respective owners. Packages and source are provided free of charge, with
+no paid license or commercial offering. Users are responsible for complying
+with the vendor's terms of service.
+
+Third-party code and inspiration:
+- Lumidarin/agy-capsule, MIT License,
+  Copyright (c) 2026 Lumidarin
+  https://github.com/Lumidarin/agy-capsule
+  The capsule slider (track and fill geometry, knob, drag preview with
+  commit-on-release, keyboard stepping), the codex/gemini/claude capsule
+  palettes, and parts of the usage panel layout are adapted from this project
+  and rewritten for this repository. DeepSeek and Kimi palettes are additions
+  of this repository. Its slider itself credits
+  LLYSH-HANNARI/antigravity-Codex-Claude-effort-slider (MIT, Copyright (c) 2026
+  月上寒), and that upstream source notice is preserved here as well.
+- WH-kt/dsh-reasoning-glow, MIT License,
+  Copyright (c) 2026 The dsh-reasoning-glow authors
+  https://github.com/WH-kt/dsh-reasoning-glow
+  The max-level spark field (18 particle positions, sizes, animation delays and
+  the float keyframes) is ported from this project and rewritten for this
+  repository.
+- xsh-su/wb-capsule, MIT License,
+  Copyright (c) 2026 wb-capsule contributors
+  https://github.com/xsh-su/wb-capsule
+  Parts of the usage panel layout and visual patterns are adapted from this
+  project and rewritten for this repository.
+- shadcn/ui, MIT License,
+  Copyright (c) 2023 shadcn
+  https://github.com/shadcn-ui/ui
+  Source pinned at commit c666d3cf934de461faf5ebfb24717cf06ab3bbd5
+  The daddy window surface layer adapts semantic color tokens, the radius
+  scale, and card/popover surface language from apps/v4/app/globals.css.
+- Element Plus 2.14.9, MIT License,
+  Copyright (c) 2020-PRESENT Element Plus
+  https://github.com/element-plus/element-plus
+  The daddy window surface layer adapts popover, dropdown, and button tokens,
+  state layers, focus treatment, and menu rhythm from theme-chalk.
+- Lucide 0.544.0, ISC License; Feather-derived portions under the MIT License,
+  Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part
+  of Feather (MIT). All other copyright (c) for Lucide are held by Lucide
+  Contributors 2025.
+  https://github.com/lucide-icons/lucide
+  The bot, settings-2, pin, copy, check, x, grip-vertical, sparkles, plus,
+  chevron-down, eye-off, and trash-2 SVG paths are reused in inject.js.
+- electron/rcedit, MIT License,
+  Copyright (c) 2013 GitHub Inc.
+  https://github.com/electron/rcedit
+  The unmodified rcedit-x64.exe binary ships in scripts/ and is used to rewrite
+  icon resources of Windows executables for the custom icon feature.
+
+Bundled third-party components (license texts ship inside every package):
+- Node.js 22.23.1, MIT License, Copyright Node.js contributors,
+  https://nodejs.org — bundled runtime; license text in
+  scripts/runtime/node/LICENSE.
+- ws 8.21.3, MIT License, Copyright (c) 2011 Einar Otto Stangvik,
+  Copyright (c) 2013 Arnout Kazemier and contributors, Copyright (c) 2016
+  Luigi Pinca and contributors, https://github.com/websockets/ws — license
+  text in scripts/node_modules/ws/LICENSE.
+- React 18.3.1, ReactDOM and scheduler, MIT License, Copyright (c) Facebook,
+  Inc. and its affiliates; react-hot-toast 2.6.0, MIT License, Copyright (c)
+  2020 Timo Lins; goober, MIT License, Copyright (c) 2019 Cristian Bote —
+  license texts are embedded in scripts/toast-runtime.js.
+- marked 18.0.14, MIT License, Copyright (c) 2018+, MarkedJS and 2011-2018,
+  Christopher Jeffrey; Markdown, Copyright (c) 2004 John Gruber,
+  BSD-3-Clause; DOMPurify 3.4.16, Apache-2.0 or MPL-2.0, Copyright (c) Cure53
+  and other contributors — license texts are embedded in
+  scripts/markdown-preview.js.
+
+The conversation usage indicators and detail panel in this repository are an
+independent implementation for WorkBuddy; no toolbar capsule or model menu is
+taken over. The MIT permission notice for the adapted parts is reproduced below
+and must be included in every distributed copy.
+
+MIT License
+
+Copyright (c) 2026 Lumidarin
+Copyright (c) 2026 月上寒 (LLYSH-HANNARI/antigravity-Codex-Claude-effort-slider)
+Copyright (c) 2026 The dsh-reasoning-glow authors
+Copyright (c) 2026 wb-capsule contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+MIT License
+
+Copyright (c) 2023 shadcn
+Copyright (c) 2020-PRESENT Element Plus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part
+of Feather (MIT). All other copyright (c) for Lucide are held by Lucide
+Contributors 2025.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The MIT License (MIT) (for portions derived from Feather)
+
+Copyright (c) 2013-2023 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------
+Original upstream license notice (verbatim; previously stored as LICENSE):
+
+                    GNU AFFERO GENERAL PUBLIC LICENSE
+                       Version 3, 19 November 2007
+
+ Copyright (C) 2024-2026 WorkDaddy Contributors
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU Affero General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ This program is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU Affero General Public License for more details.
+
+ You should have received a copy of the GNU Affero General Public License
+ along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+ SPDX-License-Identifier: AGPL-3.0-or-later
+
+--------------------------------------------------------------------
+
+WorkDaddy 通过 Chrome DevTools Protocol（CDP）连接本地 WorkBuddy
+桌面应用，仅向渲染进程注入界面与样式补丁；不修改、不重签名、不重新打包
+WorkBuddy 官方安装包，不读取/修改/上传 WorkBuddy 的私有服务器协议。
+
+WorkBuddy 与其商标、官方资源归其权利人所有；WorkDaddy 与 WorkBuddy
+无官方隶属关系。
+
+完整 GNU Affero General Public License v3 全文：
+https://www.gnu.org/licenses/agpl-3.0.txt

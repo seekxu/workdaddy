@@ -1,0 +1,21 @@
+{
+  "name": "workdaddy",
+  "private": true,
+  "description": "WorkDaddy / CodeDaddy independent desktop panel",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "pretest": "node tools/ci/check-bundles.js",
+    "test": "node --test --test-timeout=120000",
+    "test:native": "node tools/ci/run-native-tests.js",
+    "build:bundles": "node tools/build/build-bundles.js",
+    "check": "node tools/ci/check-bundles.js && node tools/ci/check-release-config.js && node tools/ci/check-package-files.js && node tools/ci/check-build-matrix.js && node tools/ci/check-test-inventory.js && node tools/ci/check-i18n.js",
+    "verify": "npm run check && npm run check:powershell && npm test && npm run test:native",
+    "check:powershell": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/check-powershell.ps1",
+    "build:win": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/build/build-win-release.ps1",
+    "build:win:zip": "bash tools/build/build-win-zip.sh",
+    "build:mac": "bash tools/build/build-mac-dmg.sh",
+    "build:linux": "bash tools/build/build-linux-deb.sh"
+  }
+}

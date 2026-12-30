@@ -1,0 +1,8 @@
+* text=auto
+*.js text eol=lf
+*.sh text eol=lf
+scripts/macos-app-shell/launcher text eol=lf
+.githooks/* text eol=lf
+*.cmd -text
+*.bat -text
+*.vbs -text

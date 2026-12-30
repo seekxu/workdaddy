@@ -1,0 +1,74 @@
+name: CNB mirror
+
+# Copies a published GitHub release to cnb.cool/iseekxu/workdaddy.
+# Only Release assets are mirrored; source code and branches stay on GitHub.
+# The CNB repository only keeps a README pointing to GitHub.
+# Release runs it after publishing; run it by hand to mirror an existing tag
+# again. Skipped without the CNB_TOKEN secret on the `release` environment
+# (scopes repo-code:r, repo-release:rw).
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release to mirror (e.g. v1.8.0)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cnb-mirror-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror release to CNB
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Check token
+        id: token
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "::notice::CNB_TOKEN unset: not mirroring $TAG"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.token.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: steps.token.outputs.skip != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download release
+        if: steps.token.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D assets
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json name,body,isPrerelease > assets/release.json
+          du -sh assets
+
+      - name: Upload to CNB
+        if: steps.token.outputs.skip != 'true'
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: node tools/release/cnb-mirror.js "$TAG" assets

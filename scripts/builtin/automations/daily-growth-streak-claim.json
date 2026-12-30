@@ -1,0 +1,268 @@
+{
+  "schemaVersion": 2,
+  "id": "daily-growth-streak-claim",
+  "revision": 3,
+  "name": "每日领取连续登录奖励",
+  "description": "使用官方连续登录奖励接口 按账号检查 7 天 14 天 28 天档位并领取可领取奖励 每账号每天最多检查一次 已领取的档位自动跳过",
+  "enabled": true,
+  "trigger": {
+    "type": "clientLoaded",
+    "types": [
+      "clientLoaded",
+      "panelOpened"
+    ],
+    "oncePerNavigation": true
+  },
+  "schedule": {
+    "type": "interval",
+    "minutes": 60
+  },
+  "variables": {},
+  "steps": [
+    {
+      "op": "account.forEach",
+      "accounts": "all",
+      "switch": false,
+      "steps": [
+        {
+          "op": "state.get",
+          "scope": "account",
+          "key": "growthStreakClaimDay",
+          "saveAs": "claimDay"
+        },
+        {
+          "op": "logic.if",
+          "condition": {
+            "left": "{{vars.claimDay}}",
+            "operator": "notEquals",
+            "right": "{{runtime.time.localDate}}"
+          },
+          "then": [
+            {
+              "op": "state.get",
+              "scope": "account",
+              "key": "growthStreakRetryAt",
+              "saveAs": "growthStreakRetryAt"
+            },
+            {
+              "op": "logic.if",
+              "condition": {
+                "left": "{{runtime.time.epochMs}}",
+                "operator": "lt",
+                "right": "{{vars.growthStreakRetryAt}}"
+              },
+              "then": [
+                {
+                  "op": "log.write",
+                  "message": "账号 {account} 上次连续奖励检查失败未满 30 分钟 跳过本次检查",
+                  "params": {
+                    "account": "{{account.uid}}"
+                  }
+                }
+              ],
+              "else": [
+                {
+                  "op": "logic.catch",
+                  "steps": [
+                    {
+                      "op": "http.requestAsAccount",
+                      "method": "GET",
+                      "url": "https://www.workbuddy.cn/activity/growth/streak",
+                      "timeoutMs": 15000,
+                      "throwOnHttpError": true,
+                      "saveAs": "streak"
+                    },
+                    {
+                      "op": "logic.assert",
+                      "condition": {
+                        "left": "{{vars.streak.json.code}}",
+                        "operator": "equals",
+                        "right": 0
+                      },
+                      "message": "连续登录状态查询失败"
+                    },
+                    {
+                      "op": "logic.if",
+                      "condition": {
+                        "left": "{{vars.streak.json.data.redemption_status.tier_7d_status}}",
+                        "operator": "matches",
+                        "right": "^(available|claimable|completed|unlocked)$"
+                      },
+                      "then": [
+                        {
+                          "op": "logic.catch",
+                          "steps": [
+                            {
+                              "op": "http.requestAsAccount",
+                              "method": "POST",
+                              "url": "https://www.workbuddy.cn/activity/growth/redeem",
+                              "body": {
+                                "tier": "7d",
+                                "client_token": "wd-{{account.uid}}-{{runtime.time.localDate}}-7d"
+                              },
+                              "timeoutMs": 15000,
+                              "throwOnHttpError": true,
+                              "saveAs": "redeem7d"
+                            },
+                            {
+                              "op": "log.write",
+                              "message": "账号 {account} 连续登录 7 天奖励领取成功",
+                              "params": {
+                                "account": "{{account.uid}}"
+                              }
+                            }
+                          ],
+                          "onError": [
+                            {
+                              "op": "log.write",
+                              "message": "账号 {account} 连续登录 7 天奖励领取失败或已领取 继续检查其它档位 {reason}",
+                              "params": {
+                                "account": "{{account.uid}}",
+                                "reason": "{{vars.error.message}}"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "logic.if",
+                      "condition": {
+                        "left": "{{vars.streak.json.data.redemption_status.tier_14d_status}}",
+                        "operator": "matches",
+                        "right": "^(available|claimable|completed|unlocked)$"
+                      },
+                      "then": [
+                        {
+                          "op": "logic.catch",
+                          "steps": [
+                            {
+                              "op": "http.requestAsAccount",
+                              "method": "POST",
+                              "url": "https://www.workbuddy.cn/activity/growth/redeem",
+                              "body": {
+                                "tier": "14d",
+                                "client_token": "wd-{{account.uid}}-{{runtime.time.localDate}}-14d"
+                              },
+                              "timeoutMs": 15000,
+                              "throwOnHttpError": true,
+                              "saveAs": "redeem14d"
+                            },
+                            {
+                              "op": "log.write",
+                              "message": "账号 {account} 连续登录 14 天奖励领取成功",
+                              "params": {
+                                "account": "{{account.uid}}"
+                              }
+                            }
+                          ],
+                          "onError": [
+                            {
+                              "op": "log.write",
+                              "message": "账号 {account} 连续登录 14 天奖励领取失败或已领取 继续检查其它档位 {reason}",
+                              "params": {
+                                "account": "{{account.uid}}",
+                                "reason": "{{vars.error.message}}"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "logic.if",
+                      "condition": {
+                        "left": "{{vars.streak.json.data.redemption_status.tier_28d_status}}",
+                        "operator": "matches",
+                        "right": "^(available|claimable|completed|unlocked)$"
+                      },
+                      "then": [
+                        {
+                          "op": "logic.catch",
+                          "steps": [
+                            {
+                              "op": "http.requestAsAccount",
+                              "method": "POST",
+                              "url": "https://www.workbuddy.cn/activity/growth/redeem",
+                              "body": {
+                                "tier": "28d",
+                                "client_token": "wd-{{account.uid}}-{{runtime.time.localDate}}-28d"
+                              },
+                              "timeoutMs": 15000,
+                              "throwOnHttpError": true,
+                              "saveAs": "redeem28d"
+                            },
+                            {
+                              "op": "log.write",
+                              "message": "账号 {account} 连续登录 28 天奖励领取成功",
+                              "params": {
+                                "account": "{{account.uid}}"
+                              }
+                            }
+                          ],
+                          "onError": [
+                            {
+                              "op": "log.write",
+                              "message": "账号 {account} 连续登录 28 天奖励领取失败或已领取 继续检查其它档位 {reason}",
+                              "params": {
+                                "account": "{{account.uid}}",
+                                "reason": "{{vars.error.message}}"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "state.set",
+                      "scope": "account",
+                      "key": "growthStreakClaimDay",
+                      "value": "{{runtime.time.localDate}}"
+                    }
+                  ],
+                  "onError": [
+                    {
+                      "op": "value.number",
+                      "operator": "add",
+                      "values": [
+                        "{{runtime.time.epochMs}}",
+                        1800000
+                      ],
+                      "saveAs": "growthStreakRetryAt"
+                    },
+                    {
+                      "op": "state.set",
+                      "scope": "account",
+                      "key": "growthStreakRetryAt",
+                      "value": "{{vars.growthStreakRetryAt}}"
+                    },
+                    {
+                      "op": "log.write",
+                      "message": "账号 {account} 连续登录奖励检查失败 30 分钟内不再重试 {reason}",
+                      "params": {
+                        "account": "{{account.uid}}",
+                        "reason": "{{vars.error.message}}"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "else": [
+            {
+              "op": "log.write",
+              "message": "账号 {account} 今天已检查过连续奖励 跳过",
+              "params": {
+                "account": "{{account.uid}}"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "upgradeFromContentHashes": [
+    "c7a179a3fdd17857939ab5d863d0973705995df822347ab53d0eecb0508d2c4a"
+  ]
+}

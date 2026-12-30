@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/master') }}
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  smoke-build:
+    name: Package smoke test
+    needs: verify
+    # 只在 PR 上跑一次单产品打包：能在合并前发现 staging / 运行时文件 / 资产命名
+    # 相关的构建回归，又不占用 master 发布队列。
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+
+      - name: Cache portable build toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            release/.cache
+            scripts/node_modules
+          key: win-portable-${{ runner.os }}-${{ hashFiles('tools/build/build-win-zip.sh') }}
+
+      - name: Build portable ZIP (workbuddy-cn)
+        shell: bash
+        env:
+          WORKDADDY_BUILD_PROFILE: workbuddy-cn
+        run: bash tools/build/build-win-zip.sh
+
+      - name: Verify portable ZIP contents
+        shell: pwsh
+        run: |
+          # build-win-zip.sh 直接产出 <包名>-<版本>-win64.zip；Setup/Portable/Runtime 命名
+          # 由 build-win-installer.ps1 在打包阶段完成，这里不能按 Portable 匹配。
+          $zip = @(Get-ChildItem -LiteralPath 'release\windows' -File -Filter 'workdaddy-*-win64.zip' |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+          if ($zip.Count -ne 1) { throw '未找到 workdaddy 便携包（workdaddy-*-win64.zip）' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip[0].FullName)
+          try {
+            $names = @($archive.Entries | ForEach-Object { $_.FullName })
+            $required = @(
+              'Start-WorkDaddy.cmd',
+              'Stop-WorkDaddy.cmd',
+              'WorkDaddy.portable',
+              'WorkDaddyLauncher.exe',
+              'NOTICE',
+              'LICENSE',
+              'LICENSE.AGPL-3.0.txt',
+              'scripts/daemon.js',
+              'scripts/inject.js',
+              'scripts/profiles.js',
+              'scripts/update-service.js',
+              'scripts/standalone-app.js',
+              'scripts/standalone-window.js',
+              'scripts/profile-id.txt',
+              'scripts/runtime/node/node.exe',
+              'scripts/node_modules/ws/package.json',
+              'scripts/builtin/nebula/theme.json'
+            )
+            $missing = @($required | Where-Object { $names -notcontains $_ })
+            if ($missing.Count -gt 0) { throw "便携包缺少必需文件: $($missing -join ', ')" }
+            if ($names -contains 'scripts/profile-id.txt') {
+              $entry = $archive.GetEntry('scripts/profile-id.txt')
+              $reader = New-Object System.IO.StreamReader($entry.Open())
+              try { $profileId = $reader.ReadToEnd().Trim() } finally { $reader.Dispose() }
+              if ($profileId -ne 'workbuddy-cn') { throw "profile-id.txt 内容错误: $profileId" }
+            }
+            Write-Host "便携包校验通过: $($zip[0].Name)（$($names.Count) 个条目）"
+          } finally {
+            $archive.Dispose()
+          }

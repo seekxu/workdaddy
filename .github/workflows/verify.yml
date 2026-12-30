@@ -1,0 +1,118 @@
+name: Verify
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify syntax, version and tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+
+      - name: Check tracked JavaScript syntax
+        shell: pwsh
+        run: |
+          $files = @(git ls-files -- '*.js' | Where-Object { $_ -notmatch '\.part\.js$' })
+          if ($files.Count -eq 0) { throw '未找到任何 tracked JavaScript，拒绝零检查发布' }
+          foreach ($file in $files) {
+            node --check $file
+            if ($LASTEXITCODE -ne 0) { throw "JavaScript 语法检查失败: $file" }
+          }
+
+      - name: Validate release version consistency
+        shell: pwsh
+        run: |
+          $source = Get-Content -LiteralPath scripts/daemon.js -Raw -Encoding UTF8
+          $match = [regex]::Match($source, "const DAEMON_VERSION = '([^']+)'")
+          if (-not $match.Success) { throw 'daemon.js 中找不到 DAEMON_VERSION' }
+          $versionArgs = @('tools/ci/check-release-config.js', '--version', $match.Groups[1].Value)
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $versionArgs += @('--tag', $env:GITHUB_REF_NAME)
+          }
+          node @versionArgs
+          if ($LASTEXITCODE -ne 0) { throw 'tag/daemon/README/build ID 版本一致性检查失败' }
+
+      - name: Validate package file classification
+        shell: pwsh
+        run: |
+          node tools/ci/check-package-files.js
+          if ($LASTEXITCODE -ne 0) { throw 'scripts/ 打包文件分类检查失败' }
+
+      - name: Validate release build matrix
+        shell: pwsh
+        run: |
+          node tools/ci/check-build-matrix.js
+          if ($LASTEXITCODE -ne 0) { throw '构建矩阵校验失败（四产品 / 24 个资产 / 运行时清单）' }
+
+      - name: Validate generated bundles
+        shell: pwsh
+        run: |
+          node tools/ci/check-bundles.js
+          if ($LASTEXITCODE -ne 0) { throw '生成入口文件与源码模块不一致' }
+
+      - name: Validate i18n dictionary
+        shell: pwsh
+        run: |
+          node tools/ci/check-i18n.js
+          if ($LASTEXITCODE -ne 0) { throw 'i18n 字典校验失败（重复 key 或旧功能文案回流）' }
+
+      - name: Validate test inventory
+        shell: pwsh
+        run: |
+          # 测试按领域放在 scripts/test/<domain>/ 下，清单校验领域目录与测试数量。
+          node tools/ci/check-test-inventory.js
+          if ($LASTEXITCODE -ne 0) { throw '测试清单校验失败（孤岛测试或临时脚本入库）' }
+
+      - name: Check PowerShell syntax
+        shell: pwsh
+        run: |
+          # 发布包里的 .ps1 会直接在用户机器上执行，必须用 Windows PowerShell 5.1 解析；
+          # node --check 不覆盖这类文件。
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/check-powershell.ps1
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell 语法检查失败（退出码 $LASTEXITCODE）" }
+
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -LiteralPath scripts/test -Filter '*.test.js' -File -Recurse |
+            ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw '未找到 scripts/test/**/*.test.js，拒绝零测试发布' }
+          # 单测挂起（CDP/网络/文件锁）时用超时结束，不让整个 job 卡到 30 分钟上限。
+          node --test --test-timeout=120000 @files
+          if ($LASTEXITCODE -ne 0) { throw "测试失败（退出码 $LASTEXITCODE）" }
+
+      - name: Run launcher (Go) unit tests
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath scripts/windows-native/main_test.go -PathType Leaf)) {
+            throw '未找到 Go 启动器测试，拒绝零测试发布'
+          }
+          # 启动器依赖 WebView2 模块，依赖已随仓 vendor；GOPATH 模式找不到这些包。
+          $env:GO111MODULE = 'on'
+          Push-Location -LiteralPath scripts/windows-native
+          try {
+            go test -mod=vendor . -count=1
+            if ($LASTEXITCODE -ne 0) { throw "Go 测试失败（退出码 $LASTEXITCODE）" }
+          } finally {
+            Pop-Location
+          }

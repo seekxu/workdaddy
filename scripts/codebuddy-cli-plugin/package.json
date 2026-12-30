@@ -1,0 +1,11 @@
+{
+  "name": "workdaddy",
+  "version": "1.3.6",
+  "description": "WorkDaddy 官方 CodeBuddy CLI 插件：/check 一键签到、/switch 切换账号、/limits 限流、/history 积分趋势、/wdd 命令说明，每日自动签到",
+  "type": "module",
+  "private": true,
+  "files": [
+    ".codebuddy-plugin",
+    "hooks"
+  ]
+}

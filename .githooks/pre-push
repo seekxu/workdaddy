@@ -1,0 +1,181 @@
+#!/bin/sh
+# 推送前门禁：版本一致性 + 全部单元测试，任一失败即中止推送。
+# 启用：git config core.hooksPath .githooks
+# 紧急绕过：git push --no-verify（会跳过本检查，不建议）。
+set -u
+
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+
+# 固定使用 Git 自带的 sh/工具，避免终端里的 PATH 把 bash 解析到 WSL 或其它实现。
+git_exec=$(git --exec-path 2>/dev/null || true)
+if [ -n "$git_exec" ]; then
+  git_root=$(cd "$git_exec/../../.." 2>/dev/null && pwd || true)
+  if [ -n "$git_root" ] && [ -d "$git_root/usr/bin" ]; then
+    PATH="$git_root/usr/bin:$git_root/mingw64/bin:$PATH"
+    export PATH
+  fi
+fi
+
+echo "[pre-push] Node $(node --version 2>/dev/null || echo '未找到')"
+if command -v python >/dev/null 2>&1 && python -c 'import sys' >/dev/null 2>&1; then
+  echo "[pre-push] Python $(python --version 2>&1 | head -n 1)"
+elif command -v py >/dev/null 2>&1 && py -c 'import sys' >/dev/null 2>&1; then
+  echo "[pre-push] Python $(py --version 2>&1 | head -n 1)"
+else
+  echo '[pre-push] 警告：未找到可用的 Python，构建 staging 测试将跳过（CI 仍会完整执行）。' >&2
+fi
+
+echo '[pre-push] 版本一致性检查…'
+if ! node tools/ci/check-release-config.js; then
+  echo '[pre-push] 版本检查失败，已阻止推送。' >&2
+  exit 1
+fi
+
+# 语法错误在 CI 上要等整个 verify 跑完才暴露；本地先拦一遍，代价只有几百毫秒。
+echo '[pre-push] JS 语法检查…'
+git_dir=$(git rev-parse --git-dir 2>/dev/null || echo "$root/.git")
+
+# 链式 worktree / 只读仓库里 git-dir 可能不可写：先探测再降级到临时目录，
+# 不能因为写不了清单就静默跳过语法检查。
+temp_dir=''
+for candidate in "${TMPDIR:-}" /tmp; do
+  [ -n "$candidate" ] || continue
+  [ -d "$candidate" ] && [ -w "$candidate" ] || continue
+  temp_dir=$candidate
+  break
+done
+
+js_list=''
+if [ -n "$git_dir" ] && [ -d "$git_dir" ] && ( : > "$git_dir/.pre-push-probe" ) 2>/dev/null; then
+  rm -f "$git_dir/.pre-push-probe"
+  js_list="$git_dir/pre-push-js.txt"
+elif [ -n "$temp_dir" ] && ( : > "$temp_dir/.pre-push-probe-$$" ) 2>/dev/null; then
+  rm -f "$temp_dir/.pre-push-probe-$$"
+  js_list="$temp_dir/pre-push-js-$$.txt"
+fi
+if [ -z "$js_list" ]; then
+  echo '[pre-push] 无法写入 JS 清单：git-dir 与临时目录均不可写。' >&2
+  echo '[pre-push] 未写入 JS 清单，语法检查无法执行，已阻止推送。' >&2
+  exit 1
+fi
+if ! git ls-files '*.js' | grep -v '\.part\.js$' > "$js_list"; then
+  echo "[pre-push] 未写入 JS 清单: $js_list" >&2
+  rm -f "$js_list"
+  exit 1
+fi
+syntax_failed=0
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  if ! node --check "$file" >/dev/null 2>&1; then
+    echo "  语法错误: $file" >&2
+    node --check "$file" >&2 || true
+    syntax_failed=1
+  fi
+done < "$js_list"
+rm -f "$js_list"
+if [ "$syntax_failed" -ne 0 ]; then
+  echo '[pre-push] JS 语法检查失败，已阻止推送。' >&2
+  exit 1
+fi
+
+# 四产品产物命名/运行时依赖的静态一致性，CI verify 也会跑，本地提前拦。
+echo '[pre-push] 构建矩阵检查…'
+if ! node tools/ci/check-package-files.js; then
+  echo '[pre-push] scripts/ 打包文件分类检查失败，已阻止推送。' >&2
+  exit 1
+fi
+
+if ! node tools/ci/check-build-matrix.js; then
+  echo '[pre-push] 构建矩阵检查失败（四产品产物或发布资产命名不一致），已阻止推送。' >&2
+  exit 1
+fi
+
+# 发布包里的 .ps1 会在用户机器上直接执行；node --check 不覆盖它们。
+if command -v powershell >/dev/null 2>&1; then
+  echo '[pre-push] PowerShell 语法检查…'
+  if ! powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/check-powershell.ps1; then
+    echo '[pre-push] PowerShell 语法检查失败，已阻止推送。' >&2
+    exit 1
+  fi
+fi
+
+if ! node tools/ci/check-bundles.js; then
+  echo '[pre-push] 生成入口文件与源码模块不一致，已阻止推送。' >&2
+  exit 1
+fi
+
+if ! node tools/ci/check-i18n.js; then
+  echo '[pre-push] i18n 字典校验失败，已阻止推送。' >&2
+  exit 1
+fi
+
+echo '[pre-push] 测试清单检查…'
+if ! node tools/ci/check-test-inventory.js; then
+  echo '[pre-push] 测试清单检查失败（孤岛测试或临时脚本入库），已阻止推送。' >&2
+  exit 1
+fi
+
+echo '[pre-push] 原生启动器 Go 测试（可选）…'
+if ! node tools/ci/run-native-tests.js --optional; then
+  echo '[pre-push] 原生启动器 Go 测试失败，已阻止推送。' >&2
+  exit 1
+fi
+
+set -- $(git ls-files 'scripts/test/*.test.js' 'scripts/test/*/*.test.js')
+if [ $# -eq 0 ] || [ ! -f "$1" ]; then
+  echo '[pre-push] 未找到 scripts/test 下的测试文件，拒绝零测试推送。' >&2
+  exit 1
+fi
+
+# 用 git-dir 而非 $root/.git：链式 worktree 里 .git 是文件，写日志会直接失败。
+# 日志写不进去时退到临时目录；都不可写就直连终端，避免把「写日志失败」误报成「测试失败」。
+log=''
+if [ -n "$git_dir" ] && [ -d "$git_dir" ] && ( : > "$git_dir/pre-push-tests.log" ) 2>/dev/null; then
+  log="$git_dir/pre-push-tests.log"
+elif [ -n "$temp_dir" ] && ( : > "$temp_dir/pre-push-tests-$$.log" ) 2>/dev/null; then
+  log="$temp_dir/pre-push-tests-$$.log"
+fi
+reporter=''
+if node --help 2>&1 | grep -q -- '--test-reporter'; then
+  reporter='--test-reporter=dot'
+fi
+
+echo "[pre-push] 运行 $# 个测试文件…"
+tests_ok=0
+log_ok=0
+if [ -n "$log" ]; then
+  # shellcheck disable=SC2086
+  if node --test --test-timeout=120000 $reporter "$@" >"$log" 2>&1; then
+    tests_ok=1
+    log_ok=1
+  elif [ -s "$log" ]; then
+    log_ok=1
+  fi
+fi
+if [ "$log_ok" -eq 0 ]; then
+  # 日志没写成不代表测试失败：直连终端重跑，按真实结果报告。
+  if [ -n "$log" ]; then
+    echo "[pre-push] 日志写入失败（$log），改为在终端直接运行测试。" >&2
+  else
+    echo '[pre-push] git-dir 与临时目录均不可写，改为在终端直接运行测试。' >&2
+  fi
+  # shellcheck disable=SC2086
+  if node --test --test-timeout=120000 $reporter "$@"; then
+    tests_ok=1
+  fi
+fi
+if [ "$tests_ok" -eq 1 ]; then
+  if [ "$log_ok" -eq 1 ]; then
+    tail -n 5 "$log"
+  fi
+  echo '[pre-push] 全部检查通过。'
+  exit 0
+fi
+if [ "$log_ok" -eq 1 ]; then
+  cat "$log"
+  echo "[pre-push] 单元测试失败，已阻止推送。完整日志: $log" >&2
+else
+  echo '[pre-push] 单元测试失败（日志不可写，完整输出见上方终端），已阻止推送。' >&2
+fi
+exit 1

@@ -1,0 +1,146 @@
+{
+  "schemaVersion": 2,
+  "id": "daily-account-checkin",
+  "revision": 3,
+  "name": "循环账号静默签到",
+  "description": "使用各账号 token 签到 不切换当前账号 跳过今日已签到账号 每小时 客户端加载和打开面板时检查 每天只签到一次",
+  "enabled": true,
+  "trigger": {
+    "type": "clientLoaded",
+    "types": [
+      "clientLoaded",
+      "panelOpened"
+    ],
+    "oncePerNavigation": true
+  },
+  "schedule": {
+    "type": "interval",
+    "minutes": 60
+  },
+  "variables": {},
+  "steps": [
+    {
+      "op": "account.forEach",
+      "accounts": "all",
+      "switch": false,
+      "steps": [
+        {
+          "op": "state.get",
+          "scope": "account",
+          "key": "checkinDay",
+          "saveAs": "checkinDay"
+        },
+        {
+          "op": "logic.if",
+          "condition": {
+            "left": "{{vars.checkinDay}}",
+            "operator": "notEquals",
+            "right": "{{runtime.time.localDate}}"
+          },
+          "then": [
+            {
+              "op": "state.get",
+              "scope": "account",
+              "key": "checkinRetryAt",
+              "saveAs": "checkinRetryAt"
+            },
+            {
+              "op": "logic.if",
+              "condition": {
+                "left": "{{runtime.time.epochMs}}",
+                "operator": "lt",
+                "right": "{{vars.checkinRetryAt}}"
+              },
+              "then": [
+                {
+                  "op": "log.write",
+                  "message": "账号 {account} 上次签到失败未满 30 分钟 跳过本次检查",
+                  "params": {
+                    "account": "{{account.uid}}"
+                  }
+                }
+              ],
+              "else": [
+                {
+                  "op": "logic.catch",
+                  "steps": [
+                    {
+                      "op": "account.checkin",
+                      "saveAs": "checkin"
+                    },
+                    {
+                      "op": "logic.if",
+                      "condition": {
+                        "left": "{{vars.checkin.skipped}}",
+                        "operator": "falsy"
+                      },
+                      "then": [
+                        {
+                          "op": "logic.delay",
+                          "ms": 250
+                        }
+                      ]
+                    },
+                    {
+                      "op": "logic.assert",
+                      "condition": {
+                        "left": "{{vars.checkin.ok}}",
+                        "operator": "truthy"
+                      },
+                      "message": "该账号签到未成功 请检查登录状态或签到活动"
+                    },
+                    {
+                      "op": "state.set",
+                      "scope": "account",
+                      "key": "checkinDay",
+                      "value": "{{runtime.time.localDate}}"
+                    }
+                  ],
+                  "onError": [
+                    {
+                      "op": "value.number",
+                      "operator": "add",
+                      "values": [
+                        "{{runtime.time.epochMs}}",
+                        1800000
+                      ],
+                      "saveAs": "checkinRetryAt"
+                    },
+                    {
+                      "op": "state.set",
+                      "scope": "account",
+                      "key": "checkinRetryAt",
+                      "value": "{{vars.checkinRetryAt}}"
+                    },
+                    {
+                      "op": "log.write",
+                      "message": "账号 {account} 签到失败 30 分钟内不再重试 {reason}",
+                      "params": {
+                        "account": "{{account.uid}}",
+                        "reason": "{{vars.error.message}}"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "else": [
+            {
+              "op": "log.write",
+              "message": "账号 {account} 今天已签到检查过 跳过",
+              "params": {
+                "account": "{{account.uid}}"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "onSuccess": [],
+  "onFailure": [],
+  "upgradeFromContentHashes": [
+    "8d22e91d6533702949332159da5b071eec0d9383dded9ed5c215fe4359f1d6e8"
+  ]
+}

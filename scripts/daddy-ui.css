@@ -1,0 +1,1451 @@
+/*
+ * daddy UI surface layer
+ * -----------------------------------------------------------------------------
+ * Vendored and adapted from these pinned open-source releases:
+ *
+ * - shadcn/ui (MIT, Copyright (c) 2023 shadcn)
+ *   https://github.com/shadcn-ui/ui
+ *   apps/v4/app/globals.css @ c666d3cf934de461faf5ebfb24717cf06ab3bbd5
+ *   (retrieved 2026-12-10)
+ *   Reused: semantic color tokens, radius scale, card/popover surface language.
+ *
+ * - Element Plus 2.14.9 (MIT, Copyright (c) 2020-PRESENT Element Plus)
+ *   https://github.com/element-plus/element-plus
+ *   theme-chalk/src/common/var.scss, popover.scss, dropdown.scss, button.css
+ *   Reused: popover/dropdown/button tokens, state layers, focus and menu rhythm.
+ *
+ * - Lucide 0.544.0 (ISC; Feather portions MIT, Copyright (c) 2013-2023 Cole Bemis)
+ *   https://github.com/lucide-icons/lucide
+ *   Reused: bot, settings-2, pin, copy, check, x, sparkles, plus, chevron-down,
+ *   and trash-2 SVG paths. Icon markup lives in inject.js.
+ *
+ * All selectors are renamed to the existing wbs-* namespace to avoid collisions
+ * with the host application. No framework runtime, CDN, font or remote asset is
+ * required. Full license texts are reproduced in the repository NOTICE file.
+ * -----------------------------------------------------------------------------
+ */
+
+/* shadcn-style semantic tokens, mapped to the active WorkBuddy/CodeDaddy theme. */
+.wbs-session-usage-popover,
+.wbs-usage-slider-config,
+.wbs-usage-model-menu {
+  --wbs-ui-bg: var(--wbs-usage-surface, var(--wb-bg-popover, #fff));
+  --wbs-ui-bg-subtle: color-mix(in srgb, var(--wbs-usage-text, #1f1f1f) 4%, var(--wbs-ui-bg));
+  --wbs-ui-bg-hover: color-mix(in srgb, var(--wbs-usage-text, #1f1f1f) 7%, var(--wbs-ui-bg));
+  --wbs-ui-fg: var(--wbs-usage-text, var(--wb-color-text-primary, #1f1f1f));
+  --wbs-ui-muted: var(--wbs-usage-text-secondary, var(--wb-color-text-secondary, #5f6368));
+  --wbs-ui-faint: var(--wbs-usage-text-tertiary, var(--wb-icon-tertiary, #858a94));
+  --wbs-ui-border: var(--wbs-usage-border, color-mix(in srgb, var(--wbs-ui-fg) 12%, transparent));
+  --wbs-ui-border-subtle: var(--wbs-usage-border-subtle, color-mix(in srgb, var(--wbs-ui-fg) 8%, transparent));
+  --wbs-ui-accent: var(--wbs-usage-accent, #4d6bfe);
+  /* 强调色直接当文字色在浅色底上对比度不够（暖陶橙约 3.4:1），
+     文字类强调色统一压暗一档；深色主题在下面的块里还原为原色。 */
+  --wbs-ui-accent-ink: color-mix(in srgb, var(--wbs-ui-accent) 74%, #000);
+  --wbs-ui-accent-soft: color-mix(in srgb, var(--wbs-ui-accent) 12%, transparent);
+  --wbs-ui-accent-softer: color-mix(in srgb, var(--wbs-ui-accent) 6%, transparent);
+  --wbs-ui-ring: color-mix(in srgb, var(--wbs-ui-accent) 48%, transparent);
+  --wbs-ui-radius: 14px;
+  --wbs-ui-radius-md: 10px;
+  --wbs-ui-radius-sm: 8px;
+  --wbs-ui-shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 14px 34px -16px rgba(15, 23, 42, .34);
+  --wbs-ui-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --wbs-ui-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  color-scheme: light;
+}
+
+:is(html[data-theme="dark"], html.cb-dark, html[data-wbs-theme-id="dark"], html[data-wbs-theme-id$="-dark"], html[data-wbs-theme-id="nebula"], html[data-wbs-theme-id$="-dark"], body[data-vscode-theme-name*="dark" i]) :is(.wbs-session-usage-popover, .wbs-usage-slider-config, .wbs-usage-model-menu) {
+  --wbs-ui-accent-ink: var(--wbs-ui-accent);
+  --wbs-ui-shadow: 0 2px 6px rgba(0, 0, 0, .22), 0 20px 44px -18px rgba(0, 0, 0, .62);
+  color-scheme: dark;
+}
+
+/* 显示内容（显示 | 隐藏 双框）与打开方式的深浅色适配。
+   浅色是「淡底框 + 白卡片」，深色换成「白 4.5% 薄底 + 白 6% 卡片」，
+   不能直接用宿主 --wb-bg-popover，深色下那块白底就是一块刺眼的亮片。 */
+:is(html[data-theme="dark"], html.cb-dark, html[data-wbs-theme-id="dark"], html[data-wbs-theme-id$="-dark"], html[data-wbs-theme-id="nebula"], html[data-wbs-theme-id$="-dark"], body[data-vscode-theme-name*="dark" i]) .wbs-usage-transfer-col {
+  border-color: rgba(255, 255, 255, .07);
+  background: rgba(255, 255, 255, .035);
+}
+:is(html[data-theme="dark"], html.cb-dark, html[data-wbs-theme-id="dark"], html[data-wbs-theme-id$="-dark"], html[data-wbs-theme-id="nebula"], html[data-wbs-theme-id$="-dark"], body[data-vscode-theme-name*="dark" i]) .wbs-usage-transfer-item {
+  background: rgba(255, 255, 255, .07);
+  box-shadow: none;
+}
+:is(html[data-theme="dark"], html.cb-dark, html[data-wbs-theme-id="dark"], html[data-wbs-theme-id$="-dark"], html[data-wbs-theme-id="nebula"], html[data-wbs-theme-id$="-dark"], body[data-vscode-theme-name*="dark" i]) [data-usage-transfer="off"] .wbs-usage-transfer-item {
+  background: transparent;
+  color: rgba(255, 255, 255, .46);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08);
+}
+:is(html[data-theme="dark"], html.cb-dark, html[data-wbs-theme-id="dark"], html[data-wbs-theme-id$="-dark"], html[data-wbs-theme-id="nebula"], html[data-wbs-theme-id$="-dark"], body[data-vscode-theme-name*="dark" i]) .wbs-usage-mode-seg {
+  background: rgba(255, 255, 255, .05);
+  box-shadow: none;
+}
+:is(html[data-theme="dark"], html.cb-dark, html[data-wbs-theme-id="dark"], html[data-wbs-theme-id$="-dark"], html[data-wbs-theme-id="nebula"], html[data-wbs-theme-id$="-dark"], body[data-vscode-theme-name*="dark" i]) .wbs-usage-model-pick-tag {
+  opacity: .9;
+}
+
+/* 各套主题只有一份配色：`inject.js` 的 USAGE_SLIDER_THEMES 经
+   applyUsageSliderStyle() 把 --wbs-usage-accent / --wbs-usage-theme-rail /
+   --wbs-slider-fill 全部内联写到浮层根节点。这里不再按 data-usage-slider-style
+   重写一遍——两套来源就是「预览是翡翠绿、真胶囊还是紫色」的根因。 */
+
+/* Element Plus popover surface + shadcn card elevation. */
+.wbs-session-usage-popover.wbs-session-usage-popover {
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--wbs-ui-accent) 15%, var(--wbs-ui-border-subtle));
+  border-radius: var(--wbs-ui-radius);
+  background: color-mix(in srgb, var(--wbs-ui-bg) 94%, transparent);
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--wbs-ui-accent) 5%, transparent), transparent 60%);
+  color: var(--wbs-ui-fg);
+  font-family: var(--wbs-ui-font);
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: var(--wbs-ui-shadow);
+  backdrop-filter: blur(16px) saturate(1.08);
+  -webkit-backdrop-filter: blur(16px) saturate(1.08);
+  transition: border-color .18s ease, box-shadow .18s ease, background-color .18s ease;
+}
+.wbs-session-usage-popover.wbs-session-usage-popover::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: var(--wbs-usage-theme-rail, linear-gradient(90deg, var(--wbs-ui-accent), var(--wbs-ui-accent)));
+  opacity: 1;
+  pointer-events: none;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--wbs-ui-accent) 55%, transparent);
+}
+.wbs-session-usage-popover.wbs-session-usage-popover.is-pinned {
+  border-color: color-mix(in srgb, var(--wbs-ui-accent) 32%, var(--wbs-ui-border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--wbs-ui-accent) 8%, transparent), var(--wbs-ui-shadow);
+}
+.wbs-session-usage-popover.wbs-session-usage-popover.is-configuring {
+  border-color: color-mix(in srgb, var(--wbs-ui-accent) 58%, var(--wbs-ui-border));
+}
+
+/* Title bar and icon buttons. */
+.wbs-session-usage-popover .wbs-session-usage-detail-title-row {
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--wbs-ui-border-subtle);
+}
+.wbs-session-usage-popover .wbs-session-usage-detail-title {
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -.1px;
+}
+.wbs-session-usage-popover .wbs-session-usage-detail-title::before {
+  width: 6px;
+  height: 6px;
+  background: var(--wbs-ui-accent);
+  box-shadow: 0 0 0 3px var(--wbs-ui-accent-soft);
+}
+/* 最小化 / 设置 / 图钉 / 复制共用一个 26px 方形图标盒：同宽同高、同圆角、同 14px 图标盒，
+   严格水平对齐；钉住只换颜色与底色，不再旋转图钉——rotate(45deg) 绕 14px 盒
+   中心转，图钉本身重心偏低，转完会明显偏出按钮中心，四个图标看着就不齐。 */
+.wbs-session-usage-popover .wbs-session-usage-title-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  flex: 0 0 auto;
+}
+.wbs-session-usage-popover :is(.wbs-session-usage-config, .wbs-session-usage-pin, .wbs-session-usage-copy) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wbs-ui-radius-sm);
+  box-sizing: border-box;
+  background: transparent;
+  color: var(--wbs-ui-muted);
+  font: inherit;
+  line-height: 0;
+  vertical-align: middle;
+  cursor: pointer;
+  transition: background-color .14s ease, color .14s ease;
+}
+.wbs-session-usage-popover :is(.wbs-session-usage-config, .wbs-session-usage-pin, .wbs-session-usage-copy):hover,
+.wbs-session-usage-popover :is(.wbs-session-usage-config, .wbs-session-usage-pin, .wbs-session-usage-copy):focus-visible {
+  background: var(--wbs-ui-bg-hover);
+  color: var(--wbs-ui-fg);
+}
+.wbs-session-usage-popover :is(.wbs-session-usage-config, .wbs-session-usage-pin)[aria-pressed="true"] {
+  background: var(--wbs-ui-accent-soft);
+  color: var(--wbs-ui-accent-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wbs-ui-accent) 26%, transparent);
+}
+.wbs-session-usage-popover :is(.wbs-session-usage-config, .wbs-session-usage-pin, .wbs-session-usage-copy) svg {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.wbs-session-usage-popover .wbs-session-usage-pin[aria-pressed="true"] svg {
+  transform: none;
+}
+/* 复制按钮两层图标叠在同一个 14px 格里，切换时不产生位移。 */
+.wbs-session-usage-popover .wbs-session-usage-copy {
+  overflow: visible;
+}
+.wbs-session-usage-popover .wbs-session-usage-copy-icon {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  line-height: 0;
+}
+.wbs-session-usage-popover .wbs-session-usage-copy-icon svg {
+  grid-area: 1 / 1;
+  width: 14px;
+  height: 14px;
+}
+
+/* Robot entry: quiet in the composer, but always tinted with the selected theme.
+   inject.js 把 --wbs-usage-accent 内联写在 launcher 上（入口在浮层之外，
+   拿不到浮层的 [data-usage-slider-style] 规则），这里只负责消费它。 */
+html .wbs-usage-launcher.wbs-usage-launcher {
+  width: 30px;
+  height: 30px;
+  flex-basis: 30px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: color-mix(in srgb,
+    var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 84%,
+    var(--wb-color-text-primary, currentColor));
+}
+html .wbs-usage-launcher.wbs-usage-launcher:hover,
+html .wbs-usage-launcher.wbs-usage-launcher:focus-visible {
+  border-color: color-mix(in srgb, var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 20%, transparent);
+  background: color-mix(in srgb, var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 13%, transparent);
+  color: var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6));
+}
+html .wbs-usage-launcher.wbs-usage-launcher.is-pinned {
+  border-color: transparent;
+  background: transparent;
+  color: var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6));
+  box-shadow: none;
+}
+html .wbs-usage-launcher.wbs-usage-launcher:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 62%, transparent);
+  outline-offset: 2px;
+}
+.wbs-usage-launcher svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* 机器人图标外面包一层 inline-flex 容器：呼吸环绕的就是这一整块。
+   图标右侧不再挂秒表——本轮耗时在小窗里已有同一份读数，工具条上重复一遍只是噪音，
+   而且这块要跟着计时每秒变宽，工具条也会跟着抖。 */
+html .wbs-usage-unit.wbs-usage-unit {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  overflow: visible;
+  vertical-align: middle;
+  cursor: pointer;
+}
+/* 整块是一个可点控件：焦点环画在容器上，不落在里面那 22px 的小按钮上。 */
+html .wbs-usage-unit.wbs-usage-unit:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--wbs-usage-accent, #8b5cf6) 62%, transparent);
+  outline-offset: 3px;
+}
+html .wbs-usage-unit.wbs-usage-unit[hidden] {
+  display: none;
+}
+/* 环绕环只旋转渐变的角度，不旋转元素本身。
+   旋转一个圆角矩形元素会让它的「角」扫到矩形外面（45° 时像个菱形），
+   观感就是环歪在左上角、和容器对不齐——所以角度用 @property 做成可插值的渐变角。 */
+@property --wbs-usage-ring-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+html .wbs-usage-unit .wbs-usage-unit-ring {
+  position: absolute;
+  inset: -3px;
+  padding: 1.5px;
+  border-radius: 12px;
+  --wbs-usage-ring-angle: 0deg;
+  background: conic-gradient(
+    from var(--wbs-usage-ring-angle),
+    transparent 0deg 158deg,
+    color-mix(in srgb, var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 26%, transparent) 218deg,
+    var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 280deg,
+    transparent 344deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .24s ease;
+}
+html .wbs-usage-unit.is-live .wbs-usage-unit-ring {
+  opacity: .92;
+  animation: wbs-usage-launcher-orbit 2.6s linear infinite;
+}
+/* 进行中时整块变成一枚圆角矩形：图标与时间共用同一个底、同一个描边、
+   同一个主题色，视觉上就是一个整体，而不是「图标 + 旁边一枚胶囊」。
+   非进行中时这层底完全透明，图标看起来和工具栏其他按钮一样安静。 */
+html .wbs-usage-unit.is-live {
+  gap: 0;
+  padding: 0;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 9%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 24%, transparent);
+}
+/* 图标按钮维持 30px 见方：进行中只是整块有了底色与呼吸环，几何不变，
+   所以开关生成时工具条不会左右抽动。 */
+html .wbs-usage-unit.is-live .wbs-usage-launcher {
+  margin: 0;
+}
+/* 钉住态：底与描边画在图标这一整块上，和进行中同一套几何，
+   只是颜色更实一点。以前这条样式挂在 22px 的图标按钮上（.wbs-usage-launcher.is-pinned），
+   钉住且正在生成时机器人被单独框住、时间留在框外，看起来像「图标被选中」
+   而不是「这一整块小窗已固定」——固定的样式必须是整个图标。 */
+html .wbs-usage-unit.is-pinned {
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 15%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 30%, transparent);
+}
+html .wbs-usage-unit.is-pinned:hover {
+  background: color-mix(in srgb, var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6)) 20%, transparent);
+}
+/* 整块已经有底了：里面的图标不再自己再画一层，否则又变成套娃方块。
+   进行中同理，悬浮/聚焦时只让整块的底色变实，不在图标上多出一块。 */
+html .wbs-usage-unit.is-pinned .wbs-usage-launcher,
+html .wbs-usage-unit.is-pinned .wbs-usage-launcher:hover,
+html .wbs-usage-unit.is-pinned .wbs-usage-launcher:focus-visible,
+html .wbs-usage-unit.is-live .wbs-usage-launcher:hover,
+html .wbs-usage-unit.is-live .wbs-usage-launcher:focus-visible {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--wbs-usage-accent, var(--wbs-primary, #8b5cf6));
+}
+@keyframes wbs-usage-launcher-orbit {
+  from { --wbs-usage-ring-angle: 0deg; }
+  to { --wbs-usage-ring-angle: 360deg; }
+}
+/* 低负载 / 减少动效：环停在固定角度，不再旋转。 */
+:is(html[data-wbs-usage-motion="off"], html[data-wbs-lite="1"]) .wbs-usage-unit.is-live .wbs-usage-unit-ring {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  html .wbs-usage-unit.is-live .wbs-usage-unit-ring {
+    animation: none;
+  }
+}
+
+
+/* Context hero: 液面计（纵向液柱 + 气泡 + 三层波浪 + 弯月面 + 光束 + 刻度）
+   的视觉规则统一定义在 inject.js 内联的 #wbs-style 中（与原型 deepseek.html 对齐）。
+   此处不再重复定义，避免双份漂移；inject.js 的规则在无 daddy 注入时也作为兜底。 */
+.wbs-session-usage-popover .wbs-session-usage-legend-toggle {
+  margin-top: 2px;
+  font-size: 11px;
+}
+.wbs-session-usage-popover .wbs-session-usage-legend-item {
+  grid-template-columns: 6px minmax(0, 1fr) 50px 42px;
+  gap: 7px;
+  min-height: 21px;
+  padding: 1px 0;
+  font-size: 11px;
+  line-height: 1.4;
+}
+/* 英文分类名（Connectors and MCP / Tools and subagents）比中文长得多，
+   240px 宽的小窗里单行省略会变成「Connectors an…」。英文允许折行，
+   行高随内容增长，数值与占比仍在右侧对齐。 */
+html[data-wbs-language="en"] .wbs-session-usage-popover .wbs-session-usage-legend-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.wbs-session-usage-popover .wbs-session-usage-legend-dot {
+  width: 6px;
+  height: 6px;
+  flex-basis: 6px;
+}
+.wbs-session-usage-popover :is(.wbs-session-usage-legend-value, .wbs-session-usage-legend-pct) {
+  font-size: 11px;
+}
+
+/* Compact metric tiles. */
+.wbs-session-usage-popover .wbs-session-usage-stats {
+  gap: 7px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--wbs-ui-border-subtle);
+}
+.wbs-session-usage-popover .wbs-usage-tile {
+  gap: 2px;
+  padding: 8px 9px;
+  border: 1px solid var(--wbs-ui-border-subtle);
+  border-radius: 10px;
+  background: var(--wbs-ui-bg-subtle);
+}
+.wbs-session-usage-popover .wbs-usage-tile-label {
+  color: var(--wbs-ui-faint);
+  font-size: 11px;
+  line-height: 1.3;
+  opacity: 1;
+}
+.wbs-session-usage-popover .wbs-usage-tile-value {
+  color: var(--wbs-ui-fg);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -.15px;
+}
+
+/* Model field and body-level menu use Element Plus state-layer rhythm. */
+.wbs-session-usage-popover .wbs-session-usage-model {
+  gap: 9px;
+  margin-top: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--wbs-ui-border-subtle);
+  border-radius: var(--wbs-ui-radius-md);
+  background: var(--wbs-ui-bg-subtle);
+}
+.wbs-session-usage-popover .wbs-session-usage-model-label {
+  color: var(--wbs-ui-muted);
+  font-size: 11px;
+}
+.wbs-session-usage-popover .wbs-session-usage-model-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: auto;
+  min-height: 19px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--wbs-ui-fg);
+  font-size: 12px;
+  cursor: default;
+  transition: none;
+}
+/* 模型名左侧图标与选择列表同源：固定 16px 不挤压名称；颜色继承行内文字色，深浅主题都跟随。 */
+.wbs-session-usage-popover .wbs-session-usage-model-glyph {
+  flex: 0 0 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+.wbs-session-usage-popover .wbs-session-usage-model-glyph svg,
+.wbs-session-usage-popover .wbs-session-usage-model-glyph img {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+/* 名称不撑满，活动标签紧跟其后，像列表行一样成一组；窄处仍是名称先收省略号。 */
+.wbs-session-usage-popover .wbs-session-usage-model-name {
+  flex: 0 1 auto;
+}
+/* 活动标签沿用列表胶囊口径；颜色走浮层主题变量，深浅及其他主题都跟随。 */
+.wbs-session-usage-popover .wbs-session-usage-model-tag {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--wbs-ui-accent) 30%, transparent);
+  background: color-mix(in srgb, var(--wbs-ui-accent) 8%, transparent);
+  color: var(--wbs-ui-accent-ink);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.wbs-session-usage-popover .wbs-session-usage-model-tag[hidden] {
+  display: none;
+}
+.wbs-session-usage-popover .wbs-session-usage-model-glyph .wbs-message-usage-model-icon.is-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--wbs-ui-accent, #8b5cf6) 16%, transparent);
+  color: var(--wbs-ui-accent, #8b5cf6);
+  font-size: 10px;
+  font-weight: 700;
+  font-style: normal;
+  line-height: 1;
+}
+.wbs-session-usage-popover .wbs-session-usage-model-trigger:hover,
+.wbs-session-usage-popover .wbs-session-usage-model-trigger[aria-expanded="true"] {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.wbs-session-usage-popover .wbs-session-usage-model-trigger:focus-visible {
+  outline: 2px solid var(--wbs-ui-accent);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+.wbs-usage-model-menu.wbs-usage-model-menu {
+  padding: 4px;
+  border: 1px solid var(--wbs-ui-border);
+  border-radius: 10px;
+  background: var(--wbs-ui-bg);
+  color: var(--wbs-ui-fg);
+  box-shadow: var(--wbs-ui-shadow);
+  font-family: var(--wbs-ui-font);
+  font-size: 12px;
+}
+.wbs-usage-model-menu .wbs-usage-model-row {
+  border-radius: 8px;
+  transition: background-color .12s ease;
+}
+.wbs-usage-model-menu .wbs-usage-model-row:hover,
+.wbs-usage-model-menu .wbs-usage-model-row:focus-within {
+  background: var(--wbs-ui-accent-softer);
+}
+/* 选中态用整行底色 + 强调色名称表示，不再放对勾；悬浮选中行再提亮一档。 */
+.wbs-usage-model-menu .wbs-usage-model-row.is-active {
+  background: var(--wbs-ui-accent-soft);
+}
+.wbs-usage-model-menu .wbs-usage-model-row.is-active:hover,
+.wbs-usage-model-menu .wbs-usage-model-row.is-active:focus-within {
+  background: color-mix(in srgb, var(--wbs-ui-accent) 16%, transparent);
+}
+.wbs-usage-model-menu .wbs-usage-model-pick {
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 7px;
+}
+.wbs-usage-model-menu .wbs-usage-model-row.is-active .wbs-usage-model-pick-name {
+  color: var(--wbs-ui-accent-ink);
+}
+.wbs-usage-model-menu :is(.wbs-usage-model-del, .wbs-usage-model-add) {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+.wbs-usage-model-menu :is(.wbs-usage-model-del, .wbs-usage-model-add) svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+.wbs-usage-model-menu .wbs-usage-model-pick-glyph .wbs-message-usage-model-icon.is-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--wbs-usage-accent, #8b5cf6) 16%, transparent);
+  color: var(--wbs-usage-accent, #8b5cf6);
+  font-size: 10px;
+  font-weight: 700;
+  font-style: normal;
+  line-height: 1;
+}
+
+/* Capsule: 24px track, 24px knob（直径等于轨道高度，填充末端才不会从手柄上下露出尖角）。
+   三层叠在填充里：渐变底色（缓慢漂移）+ 顶部反光 + 星尘横掠；没有横向亮带/扫光。 */
+.wbs-session-usage-popover .wbs-session-usage-controls {
+  gap: 10px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--wbs-ui-border-subtle);
+  border-radius: var(--wbs-ui-radius-md);
+  background: var(--wbs-ui-bg-subtle);
+}
+.wbs-session-usage-popover .wbs-session-usage-slider {
+  gap: 5px;
+}
+.wbs-session-usage-popover .wbs-session-usage-slider-head {
+  min-height: 17px;
+}
+.wbs-session-usage-popover :is(.wbs-session-usage-slider-title, .wbs-session-usage-slider-value) {
+  font-size: 11px;
+  line-height: 1.3;
+}
+.wbs-session-usage-popover .wbs-session-usage-slider-value {
+  color: var(--wbs-ui-accent-ink);
+  font-weight: 650;
+}
+.wbs-session-usage-popover .wbs-session-usage-slider-title::before {
+  width: 5px;
+  height: 5px;
+  background: var(--wbs-ui-accent);
+  box-shadow: 0 0 0 2px var(--wbs-ui-accent-soft);
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-track,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-track {
+  height: 24px;
+  border: 1px solid color-mix(in srgb, var(--wbs-ui-fg) 12%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wbs-ui-fg) 7%, transparent);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, .12);
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-fill,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-fill {
+  border-radius: 999px;
+  /* 流动感放在填充自身的渐变上：渐变比轨道宽一倍，缓慢左右平移就是「颜色在流」。
+     以前这里叠了一条带白芯的能量带，宏观上就是胶囊中间一道亮线，直接去掉了。 */
+  background-image: var(--wbs-slider-fill);
+  background-size: 220% 100%;
+  background-position: 0% 50%;
+  background-repeat: no-repeat;
+  /* 渐变漂移只是「颜色在流」的细微观感，代价却是每条填充每帧重绘一次整条轨道：
+     两个滑条就是两片全宽渐变常驻重绘，Agents 页的主线程因此被吃到 80%。
+     静止渐变肉眼几乎看不出差别，直接去掉动画。 */
+  box-shadow: none;
+  /* 深色轨道上原本的橙/紫发闷，整体提亮 + 轻微加饱和，和宿主强调色更接近。
+     低负载/关闭动效时只是静态颜色，不受影响。 */
+  filter: brightness(1.14) saturate(1.16);
+}
+/* 填充外沿一圈同色辉光：满档与中高档都能看出「能量灌到了哪里」，
+   右端被手柄盖住，不会露出缝隙。 */
+.wbs-session-usage-popover .wbs-session-usage-slider:not(.is-empty):not(.is-disabled) .wbs-session-usage-slider-fill {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--wbs-slider-color, #8b5cf6) 30%, transparent);
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-energy,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-energy {
+  display: block;
+  border-radius: 999px;
+  /* 只留一层极淡的顶部反光，没有横向亮带、没有扫光。 */
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .3), rgba(255, 255, 255, 0) 56%);
+  background-repeat: no-repeat;
+  animation: none;
+  overflow: hidden;
+}
+.wbs-session-usage-popover .wbs-session-usage-slider-sweep,
+.wbs-usage-slider-config-item .wbs-session-usage-slider-sweep {
+  display: none !important;
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-stars,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-stars {
+  display: block;
+  border-radius: 999px;
+  /* 星点按百分比撒在填充层里，容器不裁切时会有几颗飘在胶囊圆角外面，
+     看起来像渲染出错；裁到填充形状内就干净了。 */
+  overflow: hidden;
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-star-dot,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-star-dot {
+  top: 50%;
+  width: 2.5px;
+  height: 2.5px;
+  margin-top: -1.25px;
+  margin-left: -1.25px;
+  background: var(--wbs-slider-star, #fff);
+  box-shadow:
+    0 0 5px color-mix(in srgb, var(--wbs-slider-star, #fff) 96%, transparent),
+    0 0 12px color-mix(in srgb, var(--wbs-ui-accent) 70%, transparent);
+  /* 22 条星带各自错位扫过（见 .wbs-session-usage-slider-star 的 sweep），
+     星点本身静止不挂动画。明暗疏密由 --wbs-star-a 决定，与原型一致。 */
+  opacity: var(--wbs-star-a, .8);
+}
+/* 满档时星尘整体加亮，和上浮粒子一起把「拉满」做得有冲击力。 */
+.wbs-session-usage-popover .wbs-session-usage-slider.is-max .wbs-session-usage-slider-star-dot {
+  opacity: 1;
+  box-shadow:
+    0 0 6px color-mix(in srgb, var(--wbs-slider-star, #fff) 100%, transparent),
+    0 0 16px color-mix(in srgb, var(--wbs-ui-accent) 82%, transparent);
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-sparks,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-sparks {
+  display: block;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-spark,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-spark {
+  background: color-mix(in srgb, var(--wbs-slider-star, #fff) 86%, #fff);
+  box-shadow:
+    0 0 6px color-mix(in srgb, var(--wbs-slider-star, #fff) 85%, transparent),
+    0 0 10px color-mix(in srgb, var(--wbs-ui-accent) 55%, transparent);
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-ticks,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-ticks {
+  display: block;
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-tick,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-tick {
+  width: 2px;
+  height: 2px;
+  margin: -1px 0 0 -1px;
+  background: rgba(255, 255, 255, .42);
+  box-shadow: 0 0 3px rgba(255, 255, 255, .3);
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-track::after,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-track::after {
+  background: linear-gradient(180deg, rgba(255, 255, 255, .22), transparent 52%);
+}
+.wbs-session-usage-popover.wbs-session-usage-popover .wbs-session-usage-slider-knob,
+.wbs-usage-slider-config-item.wbs-usage-slider-config-item .wbs-session-usage-slider-knob {
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  border: 1px solid rgba(15, 23, 42, .1);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .22), 0 2px 7px rgba(15, 23, 42, .14);
+  clip-path: none;
+  -webkit-mask: none;
+  mask: none;
+  filter: none;
+  animation: none;
+}
+.wbs-session-usage-popover .wbs-session-usage-slider-track.is-dragging .wbs-session-usage-slider-knob {
+  transform: scale(1.06);
+  box-shadow: 0 0 0 5px var(--wbs-ui-accent-soft), 0 2px 8px rgba(15, 23, 42, .22);
+}
+.wbs-session-usage-popover .wbs-session-usage-slider-track:focus-within .wbs-session-usage-slider-knob {
+  box-shadow: 0 0 0 4px var(--wbs-ui-ring), 0 1px 3px rgba(15, 23, 42, .22);
+}
+.wbs-session-usage-popover .wbs-session-usage-slider.is-max .wbs-session-usage-slider-track {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wbs-ui-accent) 36%, transparent), inset 0 1px 2px rgba(15, 23, 42, .12);
+}
+.wbs-session-usage-popover .wbs-session-usage-slider.is-max .wbs-session-usage-slider-knob {
+  box-shadow: 0 0 0 3px var(--wbs-ui-accent-soft), 0 2px 7px rgba(15, 23, 42, .16);
+}
+.wbs-session-usage-popover .wbs-session-usage-slider.is-max .wbs-session-usage-slider-value {
+  text-shadow: none;
+}
+.wbs-session-usage-popover .wbs-session-usage-slider {
+  --wbs-slider-max-fill: var(--wbs-slider-fill);
+}
+.wbs-session-usage-popover .wbs-session-usage-slider-input::-webkit-slider-runnable-track {
+  height: 24px;
+}
+.wbs-session-usage-popover .wbs-session-usage-slider-input::-moz-range-track {
+  height: 24px;
+}
+
+/* Theme picker: compact cards with the exact same capsule markup and motion. */
+.wbs-usage-slider-config.wbs-usage-slider-config {
+  padding: 10px;
+  border: 1px solid var(--wbs-ui-border);
+  border-radius: 14px;
+  background: var(--wbs-ui-bg);
+  color: var(--wbs-ui-fg);
+  box-shadow: var(--wbs-ui-shadow);
+  font-family: var(--wbs-ui-font);
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-head {
+  margin-bottom: 6px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--wbs-ui-border-subtle);
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-title {
+  gap: 6px;
+  color: var(--wbs-ui-fg);
+  font-size: 12px;
+  font-weight: 650;
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-title::before {
+  display: none;
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-title svg {
+  width: 13px;
+  height: 13px;
+  color: var(--wbs-ui-accent-ink);
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-close svg {
+  width: 13px;
+  height: 13px;
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-list {
+  gap: 6px;
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-item {
+  position: relative;
+  gap: 6px;
+  padding: 9px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  background: transparent;
+  transition: background-color .16s ease, border-color .16s ease, box-shadow .16s ease, transform .12s ease;
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-item:hover {
+  background: var(--wbs-ui-bg-hover);
+  border-color: var(--wbs-ui-border-subtle);
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-item:active {
+  transform: scale(.985);
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-item:focus-visible {
+  outline: 2px solid var(--wbs-ui-ring);
+  outline-offset: 1px;
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-item.is-active {
+  border-color: color-mix(in srgb, var(--wbs-ui-accent) 62%, transparent);
+  background: var(--wbs-ui-accent-soft);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--wbs-ui-accent) 32%, transparent),
+    0 8px 22px -12px color-mix(in srgb, var(--wbs-ui-accent) 60%, transparent);
+}
+/* 删 tag 后：名称左对齐、勾选右对齐独占一行，预览胶囊在下方整行铺开，
+   行内不再有「翡翠绿 / 紫色 / 银灰」这类与渐变条重复的辅助小字。 */
+.wbs-usage-slider-config .wbs-usage-slider-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+/* 面板挂在 body 上，拿不到浮层的 --wbs-usage-text；不显式给色会在深色主题里
+   变成深字压深底，看起来像“名字被裁掉了”。 */
+.wbs-usage-slider-config .wbs-usage-slider-item-name {
+  color: var(--wbs-ui-fg);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -.1px;
+}
+.wbs-usage-slider-config .wbs-usage-slider-item-check {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--wbs-ui-faint);
+  opacity: 0;
+  transition: opacity .16s ease, background-color .16s ease, color .16s ease, transform .16s ease;
+}
+.wbs-usage-slider-config .wbs-usage-slider-item-check svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+.wbs-usage-slider-config .wbs-usage-slider-config-item.is-active .wbs-usage-slider-item-check {
+  opacity: 1;
+  color: #fff;
+  background: var(--wbs-ui-accent);
+  box-shadow: 0 0 0 3px var(--wbs-ui-accent-soft),
+    0 4px 10px -4px color-mix(in srgb, var(--wbs-ui-accent) 70%, transparent);
+  transform: scale(1.05);
+}
+.wbs-usage-slider-config .wbs-usage-slider-item-slider .wbs-session-usage-slider-track {
+  height: 24px;
+}
+
+/* Settings affordances. */
+.wbs-session-usage-popover .wbs-usage-config-bar {
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--wbs-ui-accent) 30%, transparent);
+  border-radius: 9px;
+  background: var(--wbs-ui-accent-soft);
+  color: var(--wbs-ui-accent-ink);
+  font-weight: 600;
+  box-shadow: none;
+  font-size: 11px;
+}
+.wbs-session-usage-popover .is-configuring [data-usage-module] {
+  border-radius: 10px;
+  outline-color: color-mix(in srgb, var(--wbs-ui-accent) 30%, transparent);
+  cursor: grab;
+}
+
+/* Message usage card: smaller, neutral, and readable inside long conversations. */
+.wbs-message-usage.wbs-message-usage {
+  position: relative;
+  --wbs-message-muted: var(--wb-color-text-secondary, #667085);
+  --wbs-message-ink: color-mix(in srgb, var(--wbs-message-accent) 74%, #000);
+  /* 四列等宽指标行：每列同一宽度、同一条基线，列与列之间用细竖线分组。
+     宽度按视口分级伸缩，小屏不挤、大屏不铺满正文。 */
+  --wbs-stat-gap: 14px;
+  --wbs-card-pop-border: color-mix(in srgb, var(--wbs-message-accent) 18%, var(--wb-border-subtle, #e5e7eb));
+  --wbs-card-pop-bg: linear-gradient(160deg, color-mix(in srgb, var(--wbs-message-accent) 5%, transparent), transparent 46%), var(--wb-bg-popover, #fff);
+  --wbs-card-pop-shadow: 0 2px 6px rgba(15, 23, 42, .06), 0 18px 40px -20px rgba(15, 23, 42, .3);
+  max-width: min(100%, clamp(380px, 34vw, 470px));
+  margin: clamp(7px, .6vw, 10px) 0 2px;
+  padding: 9px clamp(11px, .55vw + 2px, 13px) 10px;
+  border: 1px solid color-mix(in srgb, var(--wbs-message-accent) 15%, var(--wb-border-subtle, #e5e7eb));
+  border-radius: 12px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--wbs-message-accent) 5%, transparent), transparent 62%), var(--wb-bg-popover, #fff);
+  color: var(--wb-color-text-primary, #1f2329);
+  font-family: var(--wbs-ui-font, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+  font-size: 11px;
+  line-height: 1.45;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+  container-type: inline-size;
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+/* 悬浮 / 钉住时卡片自身也抬一档：先给边框加亮，再加一层很浅的落影。
+   只动颜色与阴影，不位移，正文和相邻消息不会被带着抖。 */
+.wbs-message-usage.wbs-message-usage:hover {
+  border-color: color-mix(in srgb, var(--wbs-message-accent) 27%, var(--wb-border-subtle, #e5e7eb));
+  box-shadow: 0 4px 14px -8px color-mix(in srgb, var(--wbs-message-accent) 45%, transparent), 0 1px 2px rgba(15, 23, 42, .05);
+}
+.wbs-message-usage.wbs-message-usage.is-open {
+  border-color: color-mix(in srgb, var(--wbs-message-accent) 32%, var(--wb-border-subtle, #e5e7eb));
+  box-shadow: 0 6px 18px -10px color-mix(in srgb, var(--wbs-message-accent) 42%, transparent), 0 1px 2px rgba(15, 23, 42, .05);
+}
+/* 悬浮层与卡片之间有 8px 空隙：用一层透明桥接接住指针，
+   否则从卡片移向浮层时指针掉进空档，浮层会闪一下。 */
+.wbs-message-usage.wbs-message-usage::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 8px;
+}
+.wbs-message-usage .wbs-message-usage-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 7px;
+}
+.wbs-message-usage .wbs-message-usage-title {
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .01em;
+  white-space: nowrap;
+}
+.wbs-message-usage .wbs-message-usage-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wbs-message-usage .wbs-message-usage-dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--wbs-message-accent) 14%, transparent);
+}
+/* 正在生成的这一轮：小圆点呼吸，表示数字仍在涨。 */
+.wbs-message-usage.is-streaming .wbs-message-usage-dot {
+  animation: wbs-message-usage-live 2.2s ease-in-out infinite;
+}
+@keyframes wbs-message-usage-live {
+  0%, 100% { opacity: .45; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wbs-message-usage.is-streaming .wbs-message-usage-dot { animation: none; }
+}
+/* 「会话指标」图钉：常驻在卡片右上角，点一下把会话指标固定在卡片下方。 */
+.wbs-message-usage .wbs-message-usage-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, var(--wbs-message-muted) 82%, transparent);
+  cursor: pointer;
+  transition: background-color .16s ease, color .16s ease;
+}
+.wbs-message-usage .wbs-message-usage-more:hover,
+.wbs-message-usage .wbs-message-usage-more:focus-visible {
+  background: color-mix(in srgb, var(--wbs-message-accent) 12%, transparent);
+  color: var(--wbs-message-ink, var(--wbs-message-accent));
+}
+.wbs-message-usage .wbs-message-usage-more[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--wbs-message-accent) 16%, transparent);
+  color: var(--wbs-message-ink, var(--wbs-message-accent));
+}
+.wbs-message-usage .wbs-message-usage-more svg {
+  display: block;
+  width: 12.5px;
+  height: 12.5px;
+  transition: transform .16s cubic-bezier(.2, .8, .2, 1);
+}
+/* 按下时图钉缩一下：给一个「钉进去了」的触觉反馈，不改变任何布局。 */
+.wbs-message-usage .wbs-message-usage-more:active svg {
+  transform: scale(.82);
+}
+.wbs-message-usage .wbs-message-usage-model {
+  max-width: 52%;
+  margin-left: 0;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--wbs-message-accent) 14%, transparent);
+  background: color-mix(in srgb, var(--wbs-message-accent) 8%, transparent);
+  color: color-mix(in srgb, var(--wbs-message-ink, var(--wbs-message-accent)) 84%, transparent);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 16px;
+}
+/* 本轮与会话两行共用同一套四列：Token / 积分 / 速度 / 耗时。
+   两排数字每一列都落在同一条竖线上；轮数与单模型调用次数搬进标题和
+   模型名，行尾不再空出一格。四列平分可用宽度，数字行撑满卡片。 */
+.wbs-message-usage .wbs-message-usage-line {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: var(--wbs-stat-gap, 14px);
+  row-gap: 4px;
+  align-items: start;
+  margin-top: 7px;
+}
+.wbs-message-usage .wbs-message-usage-stat {
+  position: relative;
+  min-width: 0;
+  gap: 3px;
+}
+/* 列间竖线：落在两列正中间的缝隙里，上下各留 1px，只做分组不画表格。 */
+.wbs-message-usage .wbs-message-usage-stat + .wbs-message-usage-stat::before {
+  content: '';
+  position: absolute;
+  left: calc(var(--wbs-stat-gap, 14px) / -2);
+  top: 1px;
+  bottom: 1px;
+  width: 1px;
+  background: color-mix(in srgb, var(--wbs-message-accent) 13%, var(--wb-border-subtle, #e5e7eb));
+  opacity: .75;
+}
+.wbs-message-usage .wbs-message-usage-stat-label {
+  color: var(--wbs-message-muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: .03em;
+}
+.wbs-message-usage .wbs-message-usage-stat-value {
+  color: var(--wbs-message-ink, var(--wbs-message-accent));
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  /* 等宽数字：滚字时列宽不抖；颜色过渡让主题切换落在数字上也柔和。 */
+  font-variant-numeric: tabular-nums;
+  transition: color .2s ease;
+}
+/* 窄列（侧边聊天、窄窗）收一档：先缩列间距，再缩字号，数值不截断。
+   最窄时改成两列两行，四列在小宽度里会挤成竖排。 */
+@container (max-width: 360px) {
+  .wbs-message-usage .wbs-message-usage-line {
+    --wbs-stat-gap: 10px;
+  }
+  .wbs-message-usage .wbs-message-usage-stat-value {
+    font-size: 12px;
+  }
+}
+@container (max-width: 324px) {
+  .wbs-message-usage .wbs-message-usage-line {
+    --wbs-stat-gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 8px;
+  }
+  .wbs-message-usage .wbs-message-usage-stat-label {
+    font-size: 10px;
+  }
+  .wbs-message-usage .wbs-message-usage-stat-value {
+    font-size: 12px;
+  }
+  .wbs-message-usage .wbs-message-usage-stat:nth-child(3)::before {
+    display: none;
+  }
+}
+/* 数字刷新动效：只滚真正变了的那一位——旧数字滚出、新数字滚进，
+   数值变小则方向相反。单位（K / %）、小数点与没变的位都原地不动，
+   也不做放大：行高、列宽、五列对齐全都不动。 */
+.wbs-message-usage .wbs-stat-roll {
+  position: relative;
+  display: inline-block;
+  /* 用 clip-path 裁掉滚出界的那一位，而不是 overflow:hidden：
+     hidden 会把 inline-block 的基线改成下边距边，数字会整体抬高两三像素。 */
+  clip-path: inset(0);
+}
+/* 单一位：新数在文档流里定宽定高，旧数叠在它上面。 */
+.wbs-message-usage .wbs-stat-cell {
+  position: relative;
+  display: inline-block;
+}
+.wbs-message-usage .wbs-stat-roll-to {
+  display: block;
+}
+.wbs-message-usage .wbs-stat-roll-from {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  /* 默认透明：动画只在 .is-up 期间把它点亮。万一动画没跑
+     （后台标签页、动画被宿主关掉），露出来的也只会是新数，不会停在旧数上。 */
+  opacity: 0;
+}
+.wbs-message-usage .wbs-stat-cell.is-up > .wbs-stat-roll-to {
+  animation: wbs-stat-roll-in .22s cubic-bezier(.22, .8, .26, 1);
+}
+.wbs-message-usage .wbs-stat-cell.is-up > .wbs-stat-roll-from {
+  animation: wbs-stat-roll-out .16s cubic-bezier(.4, 0, .7, 1) forwards;
+}
+/* 单向滚动：旧数往上滚出、新数从下面滚进，数值回落时也走同一方向——
+   计数器只朝一个方向翻，视线不会被来回换向拽住。
+   位移整整一行（100%），两位数字在途中不会重叠；旧数更快退场，
+   新数落到位的瞬间画面就干净了。 */
+@keyframes wbs-stat-roll-in {
+  from { transform: translateY(100%); opacity: .35; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes wbs-stat-roll-out {
+  from { transform: translateY(0); opacity: 1; }
+  to { transform: translateY(-100%); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wbs-message-usage :is(.wbs-stat-roll-to, .wbs-stat-roll-from) { animation: none; }
+}
+:is(html[data-wbs-usage-motion="off"], html[data-wbs-lite="1"]) .wbs-message-usage :is(.wbs-stat-roll-to, .wbs-stat-roll-from) {
+  animation: none;
+}
+.wbs-message-usage .wbs-message-usage-session {
+  display: block;
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.wbs-message-usage .wbs-message-usage-subhead {
+  color: var(--wbs-message-muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .04em;
+}
+/* 小节标题与轮数：轮数右对齐在「会话指标」标题行右端，一眼分清本轮与会话累计。 */
+.wbs-message-usage .wbs-message-usage-session-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 2px 0 7px;
+}
+.wbs-message-usage .wbs-message-usage-rounds {
+  flex: 0 0 auto;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--wbs-message-accent) 16%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wbs-message-accent) 8%, transparent);
+  color: var(--wbs-message-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+.wbs-message-usage .wbs-message-usage-rounds[hidden] {
+  display: none;
+}
+/* 会话数值退一档：主色读数给「本轮」，会话累计同色系降透明度、字号小半档，
+   避免两排数字抢焦点。颜色必须从 --wbs-message-ink 派生，不能读宿主
+   --wb-color-text-primary：WorkDaddy 主题接管时它是强调色，CodeDaddy 跟随
+   IDE 宿主时该变量缺失或近黑，同一套 UI 在两端会一个橙一个看不清。 */
+.wbs-message-usage .wbs-message-usage-session .wbs-message-usage-stat-value {
+  color: color-mix(in srgb, var(--wbs-message-ink, var(--wbs-message-accent)) 72%, transparent);
+  font-size: 12px;
+  font-weight: 600;
+}
+/* 默认只看本轮：悬浮时会话总计与模型表浮在卡片上方（不挡下面的正文），
+   钉住（.is-open）才落到卡片下方的文档流里。绝对定位不参与布局，
+   所以悬浮出现/消失都不会把下面的内容顶来顶去。 */
+.wbs-message-usage .wbs-message-usage-pop {
+  position: absolute;
+  /* 左右贴齐卡片：悬浮层内容区与卡片内容区同宽，会话那行的列才会
+     和上面本轮的列一一对齐，不会因为浮层更窄而整体左移。 */
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  top: auto;
+  z-index: 4;
+  width: auto;
+  /* 模型多的会话也不能把浮层拉成一整屏：超出后在浮层内部滚动。 */
+  max-height: min(58vh, 430px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  pointer-events: none;
+  padding: 12px clamp(11px, .55vw + 2px, 13px) 13px;
+  border: 1px solid var(--wbs-card-pop-border);
+  border-radius: 12px;
+  background: var(--wbs-card-pop-bg);
+  color: inherit;
+  box-shadow: var(--wbs-card-pop-shadow);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(6px) scale(.99);
+  transform-origin: 50% 100%;
+  transition: opacity .12s ease, transform .12s cubic-bezier(.4, 0, 1, 1), visibility 0s linear .12s;
+}
+/* 顶部主题光束：浮层与卡片同源，出现时先看到一条极细的主题色。 */
+.wbs-message-usage .wbs-message-usage-pop::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--wbs-message-accent) 55%, transparent), transparent);
+  pointer-events: none;
+}
+/* 入场略慢半拍、出场更快：指针扫过时不会连环弹出，离开时也不拖尾。
+   浮层只由悬浮或钉住打开，不跟焦点：鼠标点完图钉后按钮仍带焦点，
+   用 focus-within 会让取消钉住后浮层一直挂在上面。键盘用户直接用
+   图钉 Enter / Space 固定，内容一样能看见。 */
+.wbs-message-usage:hover .wbs-message-usage-pop,
+.wbs-message-usage.is-open .wbs-message-usage-pop {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  /* 显形后接住指针：悬浮层在卡片上方，鼠标挪上去才能停住阅读，
+     不会一离开卡片就消失；钉住态本来就是 auto，这里一并覆盖。 */
+  pointer-events: auto;
+  transition: opacity .16s cubic-bezier(.16, 1, .3, 1) .05s, transform .16s cubic-bezier(.16, 1, .3, 1) .05s, visibility 0s linear .05s;
+}
+.wbs-message-usage.is-open .wbs-message-usage-pop {
+  /* 钉住是用户显式操作：改成文档流里的一块，固定在卡片下方。
+     悬浮只是「偷看」，浮层可能被正文或滚动容器裁掉；钉住必须一定能看见。 */
+  position: static;
+  width: auto;
+  max-height: none;
+  overflow: visible;
+  margin-top: 10px;
+  /* 钉住态回到文档流，落在卡片内容盒里（卡片已带水平内边距），
+     这里水平内边距必须为 0：否则会话行会相对本轮行多缩进一层，列就对不齐。 */
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--wbs-message-accent) 16%, var(--wb-border-subtle, #e5e7eb));
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: auto;
+  animation: wbs-usage-pin-in .2s cubic-bezier(.16, 1, .3, 1);
+}
+.wbs-message-usage.is-open .wbs-message-usage-pop::before {
+  display: none;
+}
+@keyframes wbs-usage-pin-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.wbs-message-usage .wbs-message-usage-pop .wbs-message-usage-line {
+  margin-top: 6px;
+}
+.wbs-message-usage .wbs-message-usage-models {
+  margin-top: 9px;
+  border: 1px solid color-mix(in srgb, var(--wbs-message-accent) 10%, var(--wb-border-subtle, #e5e7eb));
+  border-radius: 9px;
+  overflow: hidden;
+  container-type: inline-size;
+}
+/* 每行都是独立 grid，列宽必须是固定值，否则不同行的 Token 列各算各的，
+   表头与数字永远对不齐。第一列是官方模型图标（表头留空占位）。
+   行高必须留给「模型名 + 折扣倒计时」两行：以前 24px 的行高把两行文字挤在一起，
+   数字还贴在行间分隔线上，看起来像表格没排版。 */
+.wbs-message-usage .wbs-message-usage-model-row {
+  /* 五列：图标 / 模型 / 倍率 / Token / 积分。折扣角标与倒计时挂在模型名下方一行。 */
+  grid-template-columns: 18px minmax(0, 1fr) 50px 64px 54px;
+  column-gap: 10px;
+  row-gap: 3px;
+  min-height: 31px;
+  padding: 6px 10px 7px;
+  font-size: 11px;
+  line-height: 1.45;
+  /* 数字与模型名第一行对齐：名称折成两行时，倍率/Token/积分不会吊在
+     两行文字的正中间，看起来像悬空。 */
+  align-items: start;
+}
+.wbs-message-usage .wbs-message-usage-model-head {
+  min-height: 27px;
+  padding: 0 10px;
+  align-items: center;
+  font-size: 10px;
+  letter-spacing: .04em;
+  background: color-mix(in srgb, var(--wbs-message-accent) 5%, var(--wb-bg-secondary, #f6f7f8));
+}
+/* 窄窗口（侧边聊天、拖动小窗）里把数字列收窄一点，名称列才有地方站。
+   仍是一套固定列宽，所有行共用，表头与数字照样对齐。 */
+@container (max-width: 360px) {
+  .wbs-message-usage .wbs-message-usage-model-row {
+    grid-template-columns: 16px minmax(0, 1fr) 42px 52px 44px;
+    column-gap: 6px;
+    padding: 5px 8px 6px;
+  }
+  .wbs-message-usage .wbs-message-usage-model-head {
+    padding: 0 8px;
+  }
+}
+/* 模型名必须完整显示：以前是单行省略号，长名字（DeepSeek-V4.1-Flash-1017）
+   直接被截掉，用户根本认不出是哪个模型。现在允许折行，不再截断。 */
+.wbs-message-usage .wbs-message-usage-model-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+.wbs-message-usage .wbs-message-usage-model-title {
+  min-width: 0;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+/* 单模型调用次数：挂在模型名下方第二行的浅色小徽标，和倍率列明确区分。 */
+.wbs-message-usage .wbs-message-usage-model-calls {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wbs-message-accent) 8%, transparent);
+  color: var(--wbs-message-muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.wbs-message-usage .wbs-message-usage-model-calls[hidden] {
+  display: none;
+}
+/* 夜间折扣角标 + 时间说明单独一行，横跨「名称 → 积分」。
+   角标与时间统一 16px 行盒、顶部对齐：两个文字基线在同一水平线上；
+   时间始终贴着角标右侧排，不换到角标下面，各行之间纵向对齐。 */
+.wbs-message-usage .wbs-message-usage-model-meta {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  line-height: 16px;
+}
+.wbs-message-usage .wbs-message-usage-model-tag {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--wbs-message-accent) 34%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--wbs-message-accent) 10%, transparent);
+  color: var(--wbs-message-ink, var(--wbs-message-accent));
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.wbs-message-usage .wbs-message-usage-model-tag.is-active {
+  border-style: solid;
+  background: color-mix(in srgb, var(--wbs-message-accent) 20%, transparent);
+}
+.wbs-message-usage .wbs-message-usage-model-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--wbs-message-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.wbs-message-usage .wbs-message-usage-model-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+.wbs-message-usage .wbs-message-usage-model-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  object-fit: contain;
+}
+.wbs-message-usage .wbs-message-usage-model-icon.is-svg svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.wbs-message-usage .wbs-message-usage-model-icon.is-letter {
+  background: color-mix(in srgb, var(--wbs-message-accent) 16%, transparent);
+  color: var(--wbs-message-ink, var(--wbs-message-accent));
+  font-size: 10px;
+  font-weight: 700;
+  font-style: normal;
+  line-height: 1;
+}
+.wbs-message-usage .wbs-message-usage-model-num {
+  justify-self: end;
+  text-align: right;
+  font-size: 11px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+/* 倍率：折扣期显示折后价并压上主题色；参考值（读不到官方字段时）用虚线标注。 */
+.wbs-message-usage .wbs-message-usage-model-num.is-discount {
+  color: var(--wbs-message-ink, var(--wbs-message-accent));
+  font-weight: 700;
+}
+/* 参考倍率（读不到官方字段时的估值）只做弱化：颜色退到 muted，
+   不再画 dashed 下划线——那条线贴在单元格底边，视觉上像表格断了一行。 */
+.wbs-message-usage .wbs-message-usage-model-num.is-reference {
+  color: var(--wbs-message-muted);
+  font-weight: 600;
+}
+.wbs-message-usage .wbs-message-usage-model-num.is-reference.is-discount {
+  color: var(--wbs-message-ink, var(--wbs-message-accent));
+  font-weight: 700;
+}
+/* 深色不是把浅色加深，而是换一套层级：弹层靠更实的底色和 1px 亮边分离，
+   阴影只负责压住背后的正文。:where 让状态规则（hover / 钉住）始终能覆盖。 */
+:where(html[data-theme="dark"], html.cb-dark, html[data-wbs-theme-id="dark"], html[data-wbs-theme-id="nebula"], html[data-wbs-theme-id$="-dark"], body[data-vscode-theme-name*="dark" i]) .wbs-message-usage.wbs-message-usage {
+  --wbs-message-muted: rgba(235, 236, 240, .68);
+  --wbs-message-ink: var(--wbs-message-accent);
+  --wbs-card-pop-border: color-mix(in srgb, var(--wbs-message-accent) 30%, rgba(255, 255, 255, .1));
+  --wbs-card-pop-bg: linear-gradient(160deg, color-mix(in srgb, var(--wbs-message-accent) 9%, transparent), transparent 46%), var(--wb-bg-popover, #202126);
+  --wbs-card-pop-shadow: 0 2px 6px rgba(0, 0, 0, .42), 0 20px 44px -18px rgba(0, 0, 0, .76), inset 0 0 0 1px rgba(255, 255, 255, .03);
+  border-color: color-mix(in srgb, var(--wbs-message-accent) 24%, rgba(255, 255, 255, .1));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--wbs-message-accent) 8%, transparent), transparent 62%), var(--wb-bg-popover, #202126);
+  color: var(--wb-color-text-primary, #f2f3f5);
+}
+:where(html[data-theme="dark"], html.cb-dark, html[data-wbs-theme-id="dark"], html[data-wbs-theme-id="nebula"], html[data-wbs-theme-id$="-dark"], body[data-vscode-theme-name*="dark" i]) .wbs-message-usage .wbs-message-usage-model-head {
+  background: color-mix(in srgb, var(--wbs-message-accent) 9%, rgba(255, 255, 255, .04));
+}
+
+/* Motion: 星点与填充都改成静止呈现。
+   这两段关键帧曾驱动「渐变漂移」和「每颗星各自闪烁」：44 颗星 + 2 条全宽渐变
+   常驻无限动画，每一帧都要重算样式并重绘整条轨道，Agents 页主线程被吃到 80%，
+   会话渲染看起来就像「加载半天」。扫光保留在 .wbs-session-usage-slider-star 上，
+   22 条星带各自位移，星点本身静止。 */
+@media (prefers-reduced-motion: reduce) {
+  .wbs-session-usage-popover *,
+  .wbs-usage-slider-config *,
+  .wbs-usage-model-menu *,
+  .wbs-message-usage * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

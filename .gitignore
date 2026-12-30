@@ -1,0 +1,69 @@
+# ===== 运行时与安装产物 =====
+scripts/runtime/
+/node_modules/
+*.exe
+*.exe.old
+!scripts/rcedit-x64.exe
+*.msi
+*.dmg
+*.zip
+*.dat
+
+# ===== 构建输出（仅根目录，避免误伤 tools/release） =====
+/release/
+/dist/
+
+# ===== 本地运行数据与备份 =====
+/accounts/
+/backup-*/
+/telemetry/
+/update/
+.*
+!.github/
+!.github/**
+!.githooks/
+!.githooks/**
+!scripts/codebuddy-cli-plugin/.codebuddy-plugin/
+!scripts/codebuddy-cli-plugin/.codebuddy-plugin/plugin.json
+
+# ===== 日志与临时文件 =====
+*.log
+*.tmp
+*.part.*
+!src/**/*.part.js
+
+# ===== 本地设计预览 / 一次性脚本 =====
+/design/
+*.miora
+/scratch/
+/tmp/
+scripts/tmp-*
+scripts/diag-*
+scripts/measure-*
+scratch-*.js
+diag-*.js
+measure-*.js
+*.scratch.js
+/shot-*.png
+/tmp-*
+/diag-*
+/measure-*
+
+# ===== 便携包生成入口与本地图标 =====
+/[Ss]tart-*.cmd
+/[Ss]top-*.cmd
+/WorkDaddy.portable
+
+# ===== 测试目录：只允许领域目录中的 *.test.js 与 fixtures/ =====
+scripts/test/**
+!scripts/test/**/
+!scripts/test/**/*.test.js
+!scripts/test/fixtures/
+!scripts/test/fixtures/**
+
+# ===== Markdown：仅 README、架构文档与版本发布说明入库 =====
+*.md
+!README.md
+!docs/ARCHITECTURE.md
+!docs/releases/
+!docs/releases/*.md
