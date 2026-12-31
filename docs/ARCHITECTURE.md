@@ -59,7 +59,7 @@ npm run build:bundles
 | 积分与用量 | `credit-*.js`、`token-stats.js`、`usage-*.js` |
 | 客户端适配 | `codebuddy-*.js`、`workbuddy-*.js`、`client-*.js`、`windows-process-boundary.*`、`storage-usage.js` |
 | 主题与外观 | `theme-text-shadow.js`、`avatar-icon.js`、`wallpaper-rotation.js`、`builtin/` |
-| 更新 | `update-*.js`、`apply-update.*` |
+| 更新 | `update-*.js`、`apply-update.*`（更新任务持久化在数据目录 `update/job.json`，daemon 启动时对账阶段/回滚结果） |
 
 ### 安装、启动与升级
 
@@ -195,6 +195,8 @@ npm run build:win           # Windows 完整发布包
 - 统一程序图标为 `scripts/WorkDaddy.ico`，去掉文件名中的版本号
 - 发布镜像统一为 CNB：移除 Gitee 本地发布脚本和客户端 Gitee 更新源，更新检查以 GitHub Release 为元数据源并以 CNB 镜像作为优先下载源
 - 新增 CNB Release 镜像工作流（`cnb-mirror.yml` / `cnb-mirror.js`），仅同步全部 26 个 Release 资产，不推送源码分支与 tag（CNB 仓库只保留说明 README，源码仍在 GitHub），先安装包、再校验文件、最后上传更新清单，并保留最新 10 个版本；`CNB_TOKEN` 使用 `release` 环境密钥，缺少时自动跳过
+- 更新链路改为持久化 Update Job（`update/job.json`）与 daemon 启动对账，三端安装脚本统一 `ATTEMPT`/`STAGE` 结构化回执，面板按服务端 `phase` 恢复状态；删除不可达的 Windows 可见安装器旧分支及 `scripts/windows-installer-launch.js`
+- 自动化任务支持上游云端新建会话发送与逐账号例行发送，新增云会话账本和运行结果展示；移除已下架的首页弹窗内置任务及 hy3 旧命名的迁移逻辑
 
 后续可继续清理：
 

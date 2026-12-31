@@ -63,9 +63,10 @@ scripts/test/**
 !scripts/test/fixtures/
 !scripts/test/fixtures/**
 
-# ===== Markdown：仅 README、架构文档与版本发布说明入库 =====
+# ===== Markdown：仅 README、AGENTS、架构文档与版本发布说明入库 =====
 *.md
 !README.md
+!AGENTS.md
 !docs/ARCHITECTURE.md
 !docs/releases/
 !docs/releases/*.md
