@@ -959,11 +959,9 @@ if (startupAuthSummary.degraded) {
 log(`备份目录: ${DATA_DIR}`);
 updateDebug('daemon-start', { authFile: currentAuthFile(), auth: startupAuthSummary, dataDir: DATA_DIR, appPath: IS_WIN ? WORKDADDY_DIR_WIN : macWorkDaddyAppPath(), apiPort: UI_PORT_BASE });
 
-// 内置模板名单由能力项计算：签到模板跟随 checkin，成长模板跟随 growthDaily，
-// 通用弹窗模板跟随 builtinAutomations。
-// 独立应用没有宿主页面 关闭首页弹窗的内置任务依赖 DOM 注入 无法运行 不再分发并清理旧安装
-const presetFiles = builtinAutomationPresetFiles(PROFILE)
-  .filter((file) => !(STANDALONE_WINDOW && file === 'close-buddy-popups.json'));
+// 内置模板名单由能力项计算：签到模板跟随 checkin，成长模板跟随 growthDaily。
+// 依赖 DOM 注入的关闭首页弹窗任务已下架，旧安装副本由 removeUnlistedBuiltinTasks 清理。
+const presetFiles = builtinAutomationPresetFiles(PROFILE);
 if (!presetFiles.length) {
   removeBuiltinTasks(DATA_DIR);
 } else {

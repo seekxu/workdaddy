@@ -494,13 +494,11 @@ function builtinContentHash(task) {
 }
 
 // 内置模板分发名单按能力项计算，不按产品 id 硬编码：
-// - 通用模板（关闭首页弹窗）跟随 builtinAutomations
 // - 成长模板（派猫猫旅行、连续登录奖励）跟随 growthDaily
 // - 每日签到模板只跟随 checkin，不能绑在 growthDaily 或 builtinAutomations 上
 function builtinAutomationPresetFiles(profile) {
   const caps = profile && profile.capabilities ? profile.capabilities : {};
   const files = [];
-  if (caps.builtinAutomations !== false) files.push('close-buddy-popups.json');
   if (caps.growthDaily === true) files.push('buddy-travel.json');
   if (caps.accounts !== false && caps.checkin === true) files.push('daily-account-checkin.json');
   if (caps.growthDaily === true) files.push('daily-growth-streak-claim.json');

@@ -105,7 +105,7 @@ test('连续登录奖励任务结构合法，只装有两个国产产品，带�
   assert.match(raw, /"key":"growthStreakClaimDay"|"key": "growthStreakClaimDay"/);
   assert.match(raw, /"scope":"account"|"scope": "account"/);
   assert.deepEqual(automation.builtinAutomationPresetFiles(PROFILES['workbuddy-cn']),
-    ['close-buddy-popups.json', 'buddy-travel.json', 'daily-account-checkin.json', 'daily-growth-streak-claim.json']);
+    ['buddy-travel.json', 'daily-account-checkin.json', 'daily-growth-streak-claim.json']);
   assert.deepEqual(automation.builtinAutomationPresetFiles(PROFILES['codebuddy-cn']), automation.builtinAutomationPresetFiles(PROFILES['workbuddy-cn']));
   assert.deepEqual(automation.builtinAutomationPresetFiles(PROFILES['workbuddy-ai']), ['daily-account-checkin.json']);
   assert.deepEqual(automation.builtinAutomationPresetFiles(PROFILES['codebuddy-intl']), []);

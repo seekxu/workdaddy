@@ -430,18 +430,11 @@
     "依次切换所有账号 使用 Deepseek-V4.1-Flash 新建会话发送 1+1= 按会话回执等待回复完成 最后恢复开始时的账号": "Switch through all accounts, send 1+1= in a new conversation using Deepseek-V4.1-Flash, wait for each reply, then restore the starting account.",
     "依次切换所有账号 新建会话发送 1+1= 按会话回执等待回复完成 最后恢复开始时的账号": "Switch through all accounts, send 1+1= in a new conversation, wait for each reply to finish, then restore the starting account.",
     "依次切换所有账号 等待当前会话输入框出现后发送 1+1= 等待回复完成 最后恢复开始时的账号": "Switch through all accounts, wait for the composer, send 1+1=, wait for each reply to finish, then restore the starting account.",
-    "页面就绪后自动关闭首页弹窗": "Close home popups when the page is ready",
-    "页面就绪后立即检查三类弹窗 每 300 毫秒补查 持续约 30 秒 重新出现的弹窗继续关闭 快速切换账号时重新检测新页面": "Check for three types of home popups every 300 ms for about 30 seconds. Close any that reappear and restart detection after account switches.",
-    "页面就绪后立即检查首页弹窗与运营位 每 300 毫秒补查 持续约 30 秒 重新出现的弹窗继续关闭 快速切换账号时重新检测新页面": "Check home popups and promotional slots every 300 ms for about 30 seconds. Close any that reappear and restart detection after account switches.",
     "所有账号已按序处理完毕 已恢复开始时的账号": "All accounts have been processed. The starting account has been restored.",
     "存在账号未完成处理 已尝试恢复开始时的账号": "Some accounts could not be processed. An attempt was made to restore the starting account.",
     "循环账号静默签到": "Check in across accounts without switching",
     "使用各账号 token 签到 不切换当前账号 跳过今日已签到账号 每小时 客户端加载和打开面板时检查": "Check in using each account's token without switching accounts. Skip accounts already checked in today. Check hourly, when the client loads, and when the panel opens.",
     "该账号签到未成功 请检查登录状态或签到活动": "Check-in failed for this account. Check its login status and check-in availability.",
-    "识别到 Buddy 加油站弹窗 已关闭": "Buddy Fuel Station popup detected and closed.",
-    "已关闭相关玩法推荐 今日不再展示": "Related playbook recommendations dismissed for today.",
-    "已关闭做任务赢积分好礼入口": "Tasks-for-credits promotion closed.",
-    "已关闭首页活动弹窗": "Home activity popup closed.",
     "Token 用量仅统计本机记录 在不同电脑上查看的数据可能不一致": "Token usage only includes records on this computer. Figures may differ between computers.",
     "会话输入框非空 未覆盖草稿 未发送": "The composer contains a draft. Nothing was overwritten or sent.",
     '页面就绪': 'Page ready', '删除选中的': 'Delete selected', '删除中': 'Deleting…', '删除该自动化任务': 'Delete this automation task?', '删除选中的自动化任务': 'Delete selected automation tasks?', '清除': 'Clear', '清除日志': 'Clear logs', '清除运行日志': 'Clear run logs?', '仅清除已结束的运行记录': 'Only completed run records will be cleared.', '清除日志失败': 'Failed to clear logs', '任务已启用': 'Task enabled', '任务已停用': 'Task disabled',
@@ -1431,15 +1424,6 @@
 
   function wbsBuiltinAutomationText(task, field) {
     var defaults = {
-      "buddy-fuel-station-close-on-account-switch": {
-        "name": [
-          "页面就绪后自动关闭首页弹窗"
-        ],
-        "description": [
-          "页面就绪后立即检查三类弹窗 每 300 毫秒补查 持续约 30 秒 重新出现的弹窗继续关闭 快速切换账号时重新检测新页面",
-          "页面就绪后立即检查首页弹窗与运营位 每 300 毫秒补查 持续约 30 秒 重新出现的弹窗继续关闭 快速切换账号时重新检测新页面"
-        ]
-      },
       "daily-growth-and-buddy": {
         "name": ["派猫猫旅行"],
         "description": ["自动选择已拥有的 Buddy 派出旅行并领取旅行礼物 未领养 Buddy 的账号需先在官网同意协议并解锁 此任务会跳过 需要 WorkDaddy 1.2.66 或更新版本"]

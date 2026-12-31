@@ -158,8 +158,8 @@ test('守护进程用独立模式构建同一份注入脚本并提供 /panel', (
   // 独立应用没有调试端口 休眠/切号判断走本机会话文件 并在切号后重启宿主
   assert.ok(src.includes('function workBuddyStandaloneSessionBusy('));
   assert.ok(src.includes('await quitWorkBuddy();') && src.includes('await relaunchWorkBuddy();'));
-  // 依赖 DOM 注入的内置弹窗任务不再分发给独立应用
-  assert.ok(src.includes("STANDALONE_WINDOW && file === 'close-buddy-popups.json'"));
+  // 依赖 DOM 注入的内置弹窗任务已下架，不再出现在内置模板文件中
+  assert.equal(fs.existsSync(path.join(ROOT, 'builtin', 'automations', 'close-buddy-popups.json')), false);
   assert.ok(src.includes('theme: standaloneThemePayload()'));
   assert.ok(src.includes('function themeStatusSnapshot()'));
   assert.ok(src.includes("return json(res, 200, { ok: true, applied: true, standalone: true, id });"));
