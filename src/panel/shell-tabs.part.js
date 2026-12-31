@@ -355,18 +355,14 @@
           var statsHtml = runStatsHtml(runStats) + runFailureReasonsHtml(runStats);
           var blockedLine = standaloneBlocked
             ? '<div class="wbs-auto-block-line" role="note">' + esc(wbsTranslateString('独立应用暂不支持以下操作', WBS_LANGUAGE)) + blockedOps.map(function (op) { return '<span class="wbs-auto-block-chip" title="' + escAttr(op) + '">' + esc(standaloneOpLabel(op)) + '</span>'; }).join('') + '</div>' +
-              '<div class="wbs-auto-fix-guide" role="note">' + esc(wbsTranslateString('修复方法 在编辑里把宿主会话创建与会话等待换成云端发送步骤 关闭账号切换', WBS_LANGUAGE)) + '</div>' +
-              '<div class="wbs-auto-fix-guide" role="note">' + esc(wbsTranslateString('可以在编辑里手动修改 也可以点升级为云端发送由你自己决定是否替换', WBS_LANGUAGE)) + '</div>'
-            : '';
-          var upgradeBtn = WDD_STANDALONE && task.hy3KeepAlive
-            ? '<button type="button" class="wbs-auto-textbtn wbs-auto-hy3-upgrade" data-auto-hy3-upgrade="' + escAttr(task.id) + '" title="' + escAttr('升级为云端发送') + '">' + esc(wbsTranslateString('升级为云端发送', WBS_LANGUAGE)) + '</button>'
+              '<div class="wbs-auto-fix-guide" role="note">' + esc(wbsTranslateString('修复方法 在编辑里把宿主会话创建与会话等待换成云端发送步骤 关闭账号切换', WBS_LANGUAGE)) + '</div>'
             : '';
           row.innerHTML = '<div class="wbs-auto-row-head">' + check + '<div class="wbs-auto-name"' + (wbsBuiltinAutomationText(task, 'name') ? '' : ' data-wbs-i18n-skip="1"') + ' title="' + escAttr(task.name) + '">' + esc(task.name) + (update ? '<span class="wbs-auto-update-badge">有新版</span>' : '') + '</div>' +
             (WDD_STANDALONE ? '' : '<button type="button" class="wbs-auto-review" data-auto-review="' + escAttr(task.id) + '" title="安全评估"' + (automationState.reviewingId ? ' disabled' : '') + '>' + (automationState.reviewingId === task.id ? '评估中' : '安全评估') + '</button>') +
             '<label class="wbs-switch wbs-auto-enabled" title="' + (task.manualRunnable ? '手动任务无需自动触发' : '启用自动触发') + '"' + (task.manualRunnable || task.compatible === false ? ' hidden' : '') + '><input type="checkbox" data-auto-enabled="' + escAttr(task.id) + '" aria-label="启用自动触发"' + (task.enabled ? ' checked' : '') + '><span class="wbs-switch-slider"></span></label></div>' +
             (task.description ? '<div class="wbs-auto-description"' + (wbsBuiltinAutomationText(task, 'description') ? '' : ' data-wbs-i18n-skip="1"') + ' title="' + escAttr(task.description) + '">' + esc(task.description) + '</div>' : '') +
             '<div class="wbs-auto-row-foot"><div class="wbs-auto-details"><div class="wbs-auto-triggers" aria-label="触发方式">' + triggerBadgesHtml(task) + '</div><div class="wbs-auto-state-line"><span class="wbs-auto-state ' + stateClass + '">' + esc(taskStatusLabel(task, run, stopping)) + '</span>' +
-            lastRunHtml + streakLine + '</div>' + progressHtml + statsHtml + failLine + blockedLine + '</div><div class="wbs-auto-actions">' + upgradeBtn + action +
+            lastRunHtml + streakLine + '</div>' + progressHtml + statsHtml + failLine + blockedLine + '</div><div class="wbs-auto-actions">' + action +
             '<button type="button" class="wbs-auto-icon" data-auto-logs="' + escAttr(task.id) + '" title="运行日志" aria-label="运行日志">' + AUTO_LOG_SVG + '</button><button type="button" class="wbs-auto-icon" data-auto-edit="' + escAttr(task.id) + '" title="编辑" aria-label="编辑">' + MODEL_EDIT_SVG + '</button><button type="button" class="wbs-auto-icon" data-auto-copy="' + escAttr(task.id) + '" title="复制" aria-label="复制">' + MODEL_COPY_SVG + '</button>' + (builtin ? '' : '<button type="button" class="wbs-auto-icon danger" data-auto-delete="' + escAttr(task.id) + '" title="删除" aria-label="删除">' + TRASH_SVG + '</button>') + '</div></div>';
           list.appendChild(row);
         });
@@ -379,7 +375,7 @@
         return JSON.stringify([
           (tasks || []).map(function (task) {
             return [task.id, task.enabled, task.updatedAt, task.revision, task.name, task.description,
-              task.compatible, task.manualRunnable, task.standaloneRunnable, task.standaloneBlockingOps, task.hy3KeepAlive, task.schedule, task.trigger];
+              task.compatible, task.manualRunnable, task.standaloneRunnable, task.standaloneBlockingOps, task.schedule, task.trigger];
           }),
           (runs || []).map(function (run) {
             return [run.id, run.taskId, run.status, run.phase, run.startedAt, run.finishedAt, run.error, run.failureStage, run.failureReason, run.stopRequested,
@@ -1228,23 +1224,14 @@
           .finally(function () { e.target.disabled = false; });
       });
       automationPane.querySelector('#wbs-auto-list').addEventListener('click', function (e) {
-        var button = e.target.closest && e.target.closest('button[data-auto-run],button[data-auto-stop],button[data-auto-logs],button[data-auto-edit],button[data-auto-copy],button[data-auto-delete],button[data-auto-review],button[data-auto-hy3-upgrade]');
+        var button = e.target.closest && e.target.closest('button[data-auto-run],button[data-auto-stop],button[data-auto-logs],button[data-auto-edit],button[data-auto-copy],button[data-auto-delete],button[data-auto-review]');
         if (!button || !automationPane.querySelector('#wbs-auto-list').contains(button)) return;
         e.preventDefault();
         e.stopPropagation();
-        var id = button.getAttribute('data-auto-run') || button.getAttribute('data-auto-stop') || button.getAttribute('data-auto-logs') || button.getAttribute('data-auto-edit') || button.getAttribute('data-auto-copy') || button.getAttribute('data-auto-delete') || button.getAttribute('data-auto-review') || button.getAttribute('data-auto-hy3-upgrade');
+        var id = button.getAttribute('data-auto-run') || button.getAttribute('data-auto-stop') || button.getAttribute('data-auto-logs') || button.getAttribute('data-auto-edit') || button.getAttribute('data-auto-copy') || button.getAttribute('data-auto-delete') || button.getAttribute('data-auto-review');
         if (!id) return;
         var task = automationState.tasks.filter(function (item) { return item.id === id; })[0];
-        if (button.hasAttribute('data-auto-hy3-upgrade')) {
-          showAutomationConfirm('升级为云端发送', '会改写该任务并先自动备份 由你决定是否继续', function () {
-            if (button.dataset.autoActionPending) return;
-            button.dataset.autoActionPending = '1';
-            api('/api/automations/hy3-upgrade', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: id }) })
-              .then(function () { toast('已升级为云端发送', false, root); return load(); })
-              .catch(function (err) { toast(err.message || '升级失败 请重试', true, root); })
-              .finally(function () { delete button.dataset.autoActionPending; });
-          }, '确认升级', 'wbs-modal-ok');
-        } else if (button.hasAttribute('data-auto-review')) startSafetyReview(task);
+        if (button.hasAttribute('data-auto-review')) startSafetyReview(task);
         else if (button.hasAttribute('data-auto-stop')) {
           if (button.dataset.autoActionPending) return;
           button.dataset.autoActionPending = '1';

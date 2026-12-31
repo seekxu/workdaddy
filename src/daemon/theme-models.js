@@ -2195,8 +2195,7 @@ function readBuiltinAutomationMarkers() {
 function automationStateSignature(tasks, runs, markers, accountContext) {
   const payload = JSON.stringify([
     tasks.map((task) => [task.id, task.enabled, task.updatedAt, task.revision, task.name, task.description, task.schedule, task.trigger,
-      typeof blockingOpsForStandalone === 'function' ? blockingOpsForStandalone(task) : (taskRunsWithoutHostPage(task) ? [] : ['dom.*']),
-      typeof isStandaloneHy3KeepAliveTask === 'function' ? isStandaloneHy3KeepAliveTask(task) : false]),
+      typeof blockingOpsForStandalone === 'function' ? blockingOpsForStandalone(task) : (taskRunsWithoutHostPage(task) ? [] : ['dom.*'])]),
     runs.map((run) => [run.id, run.taskId, run.status, run.phase, run.startedAt, run.finishedAt, run.error, run.failureStage, run.failureReason, run.stopRequested, run.logs ? run.logs.length : 0,
       run.progress ? [run.progress.current, run.progress.total, run.progress.account, run.progress.label, run.progress.success, run.progress.skipped, run.progress.failed, run.progress.failures, run.progress.skips] : null,
       run.summary ? [run.summary.success, run.summary.traveling, run.summary.skipped, run.summary.failed, run.summary.conversationIds] : null]),
@@ -2224,7 +2223,6 @@ function buildAutomationSnapshot(raw = readAutomationRawSnapshot()) {
         compatible: isTaskCompatible(task),
         standaloneRunnable: blockingOps.length === 0,
         standaloneBlockingOps: blockingOps,
-        hy3KeepAlive: typeof isStandaloneHy3KeepAliveTask === 'function' ? isStandaloneHy3KeepAliveTask(task) : false,
         builtinManaged: raw.markers[task.id] === true || raw.markers[task.id] && raw.markers[task.id].managed === true,
       };
     }),
@@ -2271,7 +2269,7 @@ function standaloneProtocolText(language, capabilities) {
     '触发器仅支持 manual 手动运行与 schedule 定时触发 定时支持 interval daily weekly monthly once 使用电脑本地时区 错过不补跑 运行中跳过',
     '账号循环 account.forEach 不要设置 switch 或 switchAccounts 发送消息使用 session.cloudCreate 与 timeoutMs 不依赖宿主页面 不切换当前登录账号 模型省略或 auto 时优先使用免费额度模型 执行结束后会自动清理本次云端会话',
     '任务 JSON schemaVersion 3 id 唯一 name 必填 enabled 控制启用 concurrency.policy 只支持 skip variables 是任务初始变量 steps 是主步骤',
-    '已保存的旧任务若包含宿主页面操作 请通过升级为云端发送修复 不要自动改写',
+    '已保存的旧任务若包含宿主页面操作 请编辑步骤改用云端发送 不要自动改写',
     '可用能力',
   ] : [
     'Standalone app automation task protocol',
@@ -2279,7 +2277,7 @@ function standaloneProtocolText(language, capabilities) {
     'Triggers support manual and schedule (interval, daily, weekly, monthly, once) in local computer time. Missed or overlapping runs are skipped.',
     'Do not set switch or switchAccounts on account.forEach. Send messages with session.cloudCreate and timeoutMs. This does not depend on the host page or switch the logged-in account. When model is omitted or auto, a free-quota model is preferred; cloud conversations created by a run are cleaned up automatically afterwards.',
     'Task JSON uses schemaVersion 3, a unique id, a required name, enabled for lifecycle triggers, concurrency.policy skip, variables, and steps.',
-    'Existing saved tasks with host-page operations can be repaired with Upgrade to cloud sending. Do not rewrite them automatically.',
+    'Existing saved tasks with host-page operations should be edited to use cloud sending. Do not rewrite them automatically.',
     'Available capabilities',
   ];
   capabilities.forEach((item) => {
@@ -2291,14 +2289,10 @@ function standaloneProtocolText(language, capabilities) {
 function standaloneRepairInfo(task, blockingOps) {
   const ops = Array.isArray(blockingOps) ? blockingOps : [];
   if (!STANDALONE_WINDOW || !ops.length) return null;
-  const upgradeable = typeof isStandaloneHy3KeepAliveTask === 'function' && isStandaloneHy3KeepAliveTask(task);
   return {
-    message: upgradeable
-      ? '该任务可通过升级为云端发送修复 调用 POST /api/automations/hy3-upgrade'
-      : '独立应用不支持此任务 请编辑步骤改用 session.cloudCreate 云端发送 移除宿主页面与会话操作',
-    action: upgradeable ? 'upgrade-cloud-send' : 'edit-task',
-    endpoint: upgradeable ? '/api/automations/hy3-upgrade' : '/api/automations',
-    upgradeable,
+    message: '独立应用不支持此任务 请编辑步骤改用 session.cloudCreate 云端发送 移除宿主页面与会话操作',
+    action: 'edit-task',
+    endpoint: '/api/automations',
     blockingOps: ops,
   };
 }

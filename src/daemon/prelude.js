@@ -313,8 +313,6 @@ const {
   taskNeedsPanelClosed,
   taskRunsWithoutHostPage,
   blockingOpsForStandalone,
-  migrateHy3TasksForStandalone,
-  isStandaloneHy3KeepAliveTask,
   stepsContainCheckin,
   setCheckinAutomationEnabled,
   taskIsPassiveCleanup,

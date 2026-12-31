@@ -1450,7 +1450,7 @@ html[data-wbs-language="en"] .wbs-session-usage-popover .wbs-session-usage-legen
   }
 }
 
-/* 自动化能力边界提示与旧 hy3 保活任务升级入口：沿用面板语义色与 12px 1.5 行高 */
+/* 自动化能力边界提示：沿用面板语义色与 12px 1.5 行高 */
 .wbs-auto-block-line {
   display: flex;
   flex-wrap: wrap;
@@ -1472,18 +1472,6 @@ html[data-wbs-language="en"] .wbs-session-usage-popover .wbs-session-usage-legen
   font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
-}
-.wbs-auto-hy3-upgrade {
-  flex: 0 0 auto;
-  padding: 3px 7px;
-  border: 1px solid var(--wb-accent-blue, #4f86ff);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--wb-accent-blue, #4f86ff) 10%, transparent);
-  color: var(--wb-accent-blue, #4f86ff);
-  font-size: 12px;
-  line-height: 1.5;
-  cursor: pointer;
-  white-space: nowrap;
 }
 .wbs-auto-fix-guide {
   margin-top: 4px;

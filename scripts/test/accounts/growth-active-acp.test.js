@@ -145,7 +145,7 @@ const run = (harness, extra = {}) => activateGrowthAccount('access-token', Objec
   apiHost: API_HOST,
   fetchImpl: harness.fetchImpl,
   prompt: '1+1=',
-  model: 'hy3',
+  model: 'deepseek-v4.1-flash',
   purpose: 'routine',
   timeoutMs: 3000,
 }, extra));
@@ -224,7 +224,7 @@ test('v2 建会话携带官方 origin/cloud 类型与唯一 clientCreateRequestI
   assert.equal(first.type, 'cloud');
   assert.equal(first.conversationOrigin, 'workbuddy-app');
   assert.equal(first.prompt, '1+1=');
-  assert.equal(first.model, 'hy3');
+  assert.equal(first.model, 'deepseek-v4.1-flash');
   assert.deepEqual(first.plugins, [{ name: 'weixinpay', marketplace: 'codebuddy-builtin' }]);
   assert.match(first.extraInfo.clientCreateRequestId, /^growth-[0-9a-f-]{36}$/);
   assert.equal(harness.v2Creates()[0].headers.authorization, 'Bearer access-token');
@@ -243,7 +243,7 @@ test('v2 明确 404 才保守回退一次 v1，其它错误如实抛出', async 
   assert.equal(fallback.v1Creates().length, 1, '仅回退一次 v1');
   assert.equal(fallback.prompts().length, 1, '不得重复发消息');
   assert.deepEqual(JSON.parse(fallback.v1Creates()[0].body), {
-    prompt: '1+1=', model: 'hy3',
+    prompt: '1+1=', model: 'deepseek-v4.1-flash',
     plugins: [{ name: 'weixinpay', marketplace: 'codebuddy-builtin' }],
   });
   for (const override of [{ v2Status: 500 }, { createCode: 1 }]) {
@@ -327,11 +327,10 @@ test('messageId 与 requestId 从 state_update 或 ack 透传，缺失时置空�
 
 test('内置模板默认自动选免费模型并保持手动无定时', () => {
   const preset = JSON.parse(fs.readFileSync(
-    path.join(scriptsDir, 'builtin', 'automations', 'keep-accounts-active-hy3-skip-active-today.json'), 'utf8'));
+    path.join(scriptsDir, 'builtin', 'automations', 'keep-accounts-active-skip-active-today.json'), 'utf8'));
   assert.equal(preset.trigger.type, 'manual');
   assert.equal(preset.schedule.type, 'manual');
   assert.doesNotMatch(preset.description, /[，。；：、！？…（）「」『』“”‘’《》【】]/);
-  assert.doesNotMatch(preset.description, /hy3/);
   assert.match(preset.description, /免费额度/);
   const cloud = preset.steps[0].steps[2].then[0].steps.find((step) => step.op === 'session.cloudCreate');
   assert.equal(cloud.model, 'auto');

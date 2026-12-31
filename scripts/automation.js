@@ -484,86 +484,6 @@ function taskRunsWithoutHostPage(task) {
   return blockingOpsForStandalone(task).length === 0;
 }
 
-const STANDALONE_HY3_KEEPALIVE_MESSAGE = /^\s*1\s*\+\s*1\s*=?\s*$/;
-function isStandaloneHy3KeepAliveCreate(step) {
-  return step && typeof step === 'object' && !Array.isArray(step)
-    && step.op === 'session.create'
-    && typeof step.message === 'string' && STANDALONE_HY3_KEEPALIVE_MESSAGE.test(step.message)
-    && typeof step.model === 'string' && step.model.trim().toLowerCase() === 'hy3'
-    && !Object.hasOwn(step, 'cwd') && !Object.hasOwn(step, 'workspace');
-}
-function findStandaloneHy3SendPair(value, switchLoop = null) {
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      const step = value[i];
-      if (!step || typeof step !== 'object' || Array.isArray(step)) continue;
-      const nextLoop = step.op === 'account.forEach' && (step.switch === true || step.switchAccounts === true) ? step : switchLoop;
-      if (switchLoop && isStandaloneHy3KeepAliveCreate(step)) {
-        const wait = value[i + 1];
-        if (wait && typeof wait === 'object' && !Array.isArray(wait) && wait.op === 'session.wait' && !Object.hasOwn(wait, 'saveAs')) {
-          return { steps: value, index: i, create: step, wait, loop: switchLoop };
-        }
-      }
-      for (const child of Object.values(step)) {
-        const found = findStandaloneHy3SendPair(child, nextLoop);
-        if (found) return found;
-      }
-    }
-  } else if (value && typeof value === 'object') {
-    return findStandaloneHy3SendPair([value], switchLoop);
-  }
-  return null;
-}
-function stepTreeHasCloudCreate(value) {
-  if (Array.isArray(value)) return value.some(stepTreeHasCloudCreate);
-  if (!value || typeof value !== 'object') return false;
-  return value.op === 'session.cloudCreate' || Object.values(value).some(stepTreeHasCloudCreate);
-}
-function buildStandaloneCloudCreateStep(create, wait) {
-  const rawTimeout = Number(wait && wait.timeoutMs != null ? wait.timeoutMs : create.timeoutMs);
-  const timeoutMs = Number.isInteger(rawTimeout) && rawTimeout >= 1000 && rawTimeout <= 300000 ? rawTimeout : 90000;
-  // 升级为云端发送后统一用 auto：按官方模型目录优先免费额度，不再锁死 hy3。
-  const step = { op: 'session.cloudCreate', message: create.message, model: 'auto', timeoutMs };
-  if (create.saveAs) step.saveAs = create.saveAs;
-  return step;
-}
-function applyStandaloneCloudMigration(candidate, pair) {
-  pair.steps.splice(pair.index, 2, buildStandaloneCloudCreateStep(pair.create, pair.wait));
-  delete pair.loop.switchAccounts;
-  pair.loop.switch = false;
-}
-/** 判定任务是否严格匹配可升级为云端发送的 hy3 保活签名 已是云端发送或含其它阻断能力时返回 false */
-function isStandaloneHy3KeepAliveTask(task) {
-  if (!task || typeof task !== 'object' || Array.isArray(task)) return false;
-  if (stepTreeHasCloudCreate([task.steps, task.onSuccess, task.onFailure])) return false;
-  if (!findStandaloneHy3SendPair(task.steps)) return false;
-  const copy = JSON.parse(JSON.stringify(task));
-  const pair = findStandaloneHy3SendPair(copy.steps);
-  if (!pair) return false;
-  applyStandaloneCloudMigration(copy, pair);
-  return blockingOpsForStandalone(copy).length === 0;
-}
-/**
- * 保守迁移用户自建 hy3 保活任务为云端发送 纯函数 不写磁盘 不改入参
- * 仅严格匹配 account.forEach 切换循环内的 session.create 1+1= hy3 与紧邻的 session.wait 才迁移
- * 入参可为任务数组或单个任务对象 返回的 tasks 与入参形态一致 migrated 为被迁移任务 id 列表
- */
-function migrateHy3TasksForStandalone(tasks) {
-  const single = !Array.isArray(tasks);
-  const list = single ? (tasks && typeof tasks === 'object' ? [tasks] : []) : tasks;
-  const output = [];
-  const migrated = [];
-  for (const task of list) {
-    const copy = task && typeof task === 'object' ? JSON.parse(JSON.stringify(task)) : task;
-    if (isStandaloneHy3KeepAliveTask(copy)) {
-      applyStandaloneCloudMigration(copy, findStandaloneHy3SendPair(copy.steps));
-      migrated.push(copy.id);
-    }
-    output.push(copy);
-  }
-  return { tasks: single ? output[0] : output, migrated };
-}
-
 function builtinContentHash(task) {
   const content = {
     schemaVersion: task.schemaVersion || SCHEMA_VERSION,
@@ -588,7 +508,7 @@ function builtinAutomationPresetFiles(profile) {
   if (caps.growthDaily === true) files.push('buddy-travel.json');
   if (caps.accounts !== false && caps.checkin === true) files.push('daily-account-checkin.json');
   if (caps.growthDaily === true) files.push('daily-growth-streak-claim.json');
-  if (caps.accounts !== false && caps.growthDaily === true) files.push('keep-accounts-active-hy3-skip-active-today.json');
+  if (caps.accounts !== false && caps.growthDaily === true) files.push('keep-accounts-active-skip-active-today.json');
   return files;
 }
 
@@ -628,16 +548,12 @@ function installBuiltinTask(dataDir, file, profile) {
     return { status: 'installed', revision: revision || 1 };
   }
 
-  // An existing unmarked ID may be user-owned. Only an exact copy of a known
-  // historical preset (imported from the public task repository or shipped by
-  // an older release) or a preset that explicitly opts into adopting its
-  // legacy public copies (adoptUnmarked) is upgraded; anything else is marked
-  // managed:false so a later automatic replacement can never overwrite it.
+  // An existing unmarked ID is user-owned: never adopt or overwrite it
+  // automatically, even when its ID or content matches a shipped preset.
+  // Mark it managed:false so a later automatic replacement can never touch it.
   if (!previous) {
-    if (task.adoptUnmarked !== true && !knownHistoricalHashes.includes(installedHash)) {
-      writeMarker({ managed: false });
-      return { status: 'skipped', revision };
-    }
+    writeMarker({ managed: false });
+    return { status: 'skipped', revision };
   }
   if (!revision || previous && typeof previous === 'object' && previous.managed === false) return { status: 'skipped', revision };
 
@@ -1561,8 +1477,6 @@ module.exports = {
   taskNeedsPanelClosed,
   blockingOpsForStandalone,
   taskRunsWithoutHostPage,
-  isStandaloneHy3KeepAliveTask,
-  migrateHy3TasksForStandalone,
   stepsContainCheckin,
   setCheckinAutomationEnabled,
   taskIsPassiveCleanup,

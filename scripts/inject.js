@@ -3729,12 +3729,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     "独立应用暂不支持以下操作": "Not supported in the standalone app",
     "独立应用暂不支持部分任务 请查看阻断原因": "Some tasks are not supported in the standalone app. See the blocking reasons below",
     "修复方法 在编辑里把宿主会话创建与会话等待换成云端发送步骤 关闭账号切换": "To fix it open Edit replace host session creation and host session wait with a cloud sending step and turn off account switching",
-    "可以在编辑里手动修改 也可以点升级为云端发送由你自己决定是否替换": "You can edit it manually or click Upgrade to cloud sending and decide for yourself whether to replace it",
-    "会改写该任务并先自动备份 由你决定是否继续": "This rewrites the task after making an automatic backup. You decide whether to continue",
-    "确认升级": "Confirm upgrade",
-    "升级为云端发送": "Upgrade to cloud sending",
-    "已升级为云端发送": "Upgraded to cloud sending",
-    "升级失败 请重试": "Upgrade failed. Please try again",
     "页面元素查找": "Page element lookup",
     "页面元素点击": "Page element click",
     "页面元素等待": "Page element wait",
@@ -4771,7 +4765,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         "name": ["每日领取连续登录奖励"],
         "description": ["使用官方连续登录奖励接口 按账号检查 7 天 14 天 28 天档位并领取可领取奖励 每账号每天最多检查一次 已领取的档位自动跳过"]
       },
-      "keep-accounts-active-hy3-skip-active-today": {
+      "keep-accounts-active-skip-active-today": {
         "name": ["逐账号例行发送 自动选免费模型 跳过今日已活跃账号"],
         "description": ["查询各账号活跃地图今日活跃状态 跳过今日已活跃的账号 对其余账号使用账号备份凭据新建云端会话发送 1+1= 自动检测模型列表 有免费额度的模型优先使用 没有免费额度时使用积分倍率最低的模型 不切换当前账号 单个账号失败不影响其他账号"]
       }
@@ -21190,18 +21184,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           var statsHtml = runStatsHtml(runStats) + runFailureReasonsHtml(runStats);
           var blockedLine = standaloneBlocked
             ? '<div class="wbs-auto-block-line" role="note">' + esc(wbsTranslateString('独立应用暂不支持以下操作', WBS_LANGUAGE)) + blockedOps.map(function (op) { return '<span class="wbs-auto-block-chip" title="' + escAttr(op) + '">' + esc(standaloneOpLabel(op)) + '</span>'; }).join('') + '</div>' +
-              '<div class="wbs-auto-fix-guide" role="note">' + esc(wbsTranslateString('修复方法 在编辑里把宿主会话创建与会话等待换成云端发送步骤 关闭账号切换', WBS_LANGUAGE)) + '</div>' +
-              '<div class="wbs-auto-fix-guide" role="note">' + esc(wbsTranslateString('可以在编辑里手动修改 也可以点升级为云端发送由你自己决定是否替换', WBS_LANGUAGE)) + '</div>'
-            : '';
-          var upgradeBtn = WDD_STANDALONE && task.hy3KeepAlive
-            ? '<button type="button" class="wbs-auto-textbtn wbs-auto-hy3-upgrade" data-auto-hy3-upgrade="' + escAttr(task.id) + '" title="' + escAttr('升级为云端发送') + '">' + esc(wbsTranslateString('升级为云端发送', WBS_LANGUAGE)) + '</button>'
+              '<div class="wbs-auto-fix-guide" role="note">' + esc(wbsTranslateString('修复方法 在编辑里把宿主会话创建与会话等待换成云端发送步骤 关闭账号切换', WBS_LANGUAGE)) + '</div>'
             : '';
           row.innerHTML = '<div class="wbs-auto-row-head">' + check + '<div class="wbs-auto-name"' + (wbsBuiltinAutomationText(task, 'name') ? '' : ' data-wbs-i18n-skip="1"') + ' title="' + escAttr(task.name) + '">' + esc(task.name) + (update ? '<span class="wbs-auto-update-badge">有新版</span>' : '') + '</div>' +
             (WDD_STANDALONE ? '' : '<button type="button" class="wbs-auto-review" data-auto-review="' + escAttr(task.id) + '" title="安全评估"' + (automationState.reviewingId ? ' disabled' : '') + '>' + (automationState.reviewingId === task.id ? '评估中' : '安全评估') + '</button>') +
             '<label class="wbs-switch wbs-auto-enabled" title="' + (task.manualRunnable ? '手动任务无需自动触发' : '启用自动触发') + '"' + (task.manualRunnable || task.compatible === false ? ' hidden' : '') + '><input type="checkbox" data-auto-enabled="' + escAttr(task.id) + '" aria-label="启用自动触发"' + (task.enabled ? ' checked' : '') + '><span class="wbs-switch-slider"></span></label></div>' +
             (task.description ? '<div class="wbs-auto-description"' + (wbsBuiltinAutomationText(task, 'description') ? '' : ' data-wbs-i18n-skip="1"') + ' title="' + escAttr(task.description) + '">' + esc(task.description) + '</div>' : '') +
             '<div class="wbs-auto-row-foot"><div class="wbs-auto-details"><div class="wbs-auto-triggers" aria-label="触发方式">' + triggerBadgesHtml(task) + '</div><div class="wbs-auto-state-line"><span class="wbs-auto-state ' + stateClass + '">' + esc(taskStatusLabel(task, run, stopping)) + '</span>' +
-            lastRunHtml + streakLine + '</div>' + progressHtml + statsHtml + failLine + blockedLine + '</div><div class="wbs-auto-actions">' + upgradeBtn + action +
+            lastRunHtml + streakLine + '</div>' + progressHtml + statsHtml + failLine + blockedLine + '</div><div class="wbs-auto-actions">' + action +
             '<button type="button" class="wbs-auto-icon" data-auto-logs="' + escAttr(task.id) + '" title="运行日志" aria-label="运行日志">' + AUTO_LOG_SVG + '</button><button type="button" class="wbs-auto-icon" data-auto-edit="' + escAttr(task.id) + '" title="编辑" aria-label="编辑">' + MODEL_EDIT_SVG + '</button><button type="button" class="wbs-auto-icon" data-auto-copy="' + escAttr(task.id) + '" title="复制" aria-label="复制">' + MODEL_COPY_SVG + '</button>' + (builtin ? '' : '<button type="button" class="wbs-auto-icon danger" data-auto-delete="' + escAttr(task.id) + '" title="删除" aria-label="删除">' + TRASH_SVG + '</button>') + '</div></div>';
           list.appendChild(row);
         });
@@ -21214,7 +21204,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         return JSON.stringify([
           (tasks || []).map(function (task) {
             return [task.id, task.enabled, task.updatedAt, task.revision, task.name, task.description,
-              task.compatible, task.manualRunnable, task.standaloneRunnable, task.standaloneBlockingOps, task.hy3KeepAlive, task.schedule, task.trigger];
+              task.compatible, task.manualRunnable, task.standaloneRunnable, task.standaloneBlockingOps, task.schedule, task.trigger];
           }),
           (runs || []).map(function (run) {
             return [run.id, run.taskId, run.status, run.phase, run.startedAt, run.finishedAt, run.error, run.failureStage, run.failureReason, run.stopRequested,
@@ -22063,23 +22053,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           .finally(function () { e.target.disabled = false; });
       });
       automationPane.querySelector('#wbs-auto-list').addEventListener('click', function (e) {
-        var button = e.target.closest && e.target.closest('button[data-auto-run],button[data-auto-stop],button[data-auto-logs],button[data-auto-edit],button[data-auto-copy],button[data-auto-delete],button[data-auto-review],button[data-auto-hy3-upgrade]');
+        var button = e.target.closest && e.target.closest('button[data-auto-run],button[data-auto-stop],button[data-auto-logs],button[data-auto-edit],button[data-auto-copy],button[data-auto-delete],button[data-auto-review]');
         if (!button || !automationPane.querySelector('#wbs-auto-list').contains(button)) return;
         e.preventDefault();
         e.stopPropagation();
-        var id = button.getAttribute('data-auto-run') || button.getAttribute('data-auto-stop') || button.getAttribute('data-auto-logs') || button.getAttribute('data-auto-edit') || button.getAttribute('data-auto-copy') || button.getAttribute('data-auto-delete') || button.getAttribute('data-auto-review') || button.getAttribute('data-auto-hy3-upgrade');
+        var id = button.getAttribute('data-auto-run') || button.getAttribute('data-auto-stop') || button.getAttribute('data-auto-logs') || button.getAttribute('data-auto-edit') || button.getAttribute('data-auto-copy') || button.getAttribute('data-auto-delete') || button.getAttribute('data-auto-review');
         if (!id) return;
         var task = automationState.tasks.filter(function (item) { return item.id === id; })[0];
-        if (button.hasAttribute('data-auto-hy3-upgrade')) {
-          showAutomationConfirm('升级为云端发送', '会改写该任务并先自动备份 由你决定是否继续', function () {
-            if (button.dataset.autoActionPending) return;
-            button.dataset.autoActionPending = '1';
-            api('/api/automations/hy3-upgrade', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: id }) })
-              .then(function () { toast('已升级为云端发送', false, root); return load(); })
-              .catch(function (err) { toast(err.message || '升级失败 请重试', true, root); })
-              .finally(function () { delete button.dataset.autoActionPending; });
-          }, '确认升级', 'wbs-modal-ok');
-        } else if (button.hasAttribute('data-auto-review')) startSafetyReview(task);
+        if (button.hasAttribute('data-auto-review')) startSafetyReview(task);
         else if (button.hasAttribute('data-auto-stop')) {
           if (button.dataset.autoActionPending) return;
           button.dataset.autoActionPending = '1';
@@ -38887,7 +38868,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-auto-progress-text{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;min-width:0;color:var(--wb-color-text-secondary,#666);font-size:12px;line-height:1.5;overflow-wrap:anywhere}.wbs-auto-progress-count{flex:0 0 auto;font-variant-numeric:tabular-nums;font-weight:600;color:var(--wb-color-text-primary,#222)}.wbs-auto-progress-account{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--wb-color-text-primary,#222)}.wbs-auto-progress-label{min-width:0}',
     '.wbs-auto-block-line{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 6px;margin-top:4px;min-width:0;color:var(--wb-color-text-secondary,#666);font-size:12px;line-height:1.5;overflow-wrap:anywhere}',
     '.wbs-auto-block-chip{display:inline-flex;max-width:100%;padding:1px 5px;border:1px solid var(--wb-border-subtle,#e7e7e7);border-radius:5px;background:var(--wb-bg-tertiary,#f5f5f5);color:var(--wb-color-text-secondary,#666);font-size:12px;line-height:1.5;overflow-wrap:anywhere}',
-    '.wbs-auto-hy3-upgrade{flex:0 0 auto;padding:3px 7px;border:1px solid var(--wb-accent-blue,#4f86ff);border-radius:6px;background:color-mix(in srgb,var(--wb-accent-blue,#4f86ff) 10%,transparent);color:var(--wb-accent-blue,#4f86ff);font-size:12px;line-height:1.5;cursor:pointer;white-space:nowrap}',
     '.wbs-auto-fix-guide{margin-top:4px;min-width:0;color:var(--wb-color-text-secondary,#666);font-size:12px;line-height:1.5;overflow-wrap:anywhere}',
     '.wbs-auto-run-stats{margin-top:6px;min-width:0;font-size:12px;line-height:1.5;color:var(--wb-accent-green,#2e9b5b);font-weight:650}',
     '.wbs-auto-run-reasons{display:flex;flex-direction:column;gap:4px;margin-top:6px;min-width:0;font-size:12px;line-height:1.5;overflow-wrap:anywhere}',

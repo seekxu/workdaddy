@@ -442,12 +442,6 @@
     "独立应用暂不支持以下操作": "Not supported in the standalone app",
     "独立应用暂不支持部分任务 请查看阻断原因": "Some tasks are not supported in the standalone app. See the blocking reasons below",
     "修复方法 在编辑里把宿主会话创建与会话等待换成云端发送步骤 关闭账号切换": "To fix it open Edit replace host session creation and host session wait with a cloud sending step and turn off account switching",
-    "可以在编辑里手动修改 也可以点升级为云端发送由你自己决定是否替换": "You can edit it manually or click Upgrade to cloud sending and decide for yourself whether to replace it",
-    "会改写该任务并先自动备份 由你决定是否继续": "This rewrites the task after making an automatic backup. You decide whether to continue",
-    "确认升级": "Confirm upgrade",
-    "升级为云端发送": "Upgrade to cloud sending",
-    "已升级为云端发送": "Upgraded to cloud sending",
-    "升级失败 请重试": "Upgrade failed. Please try again",
     "页面元素查找": "Page element lookup",
     "页面元素点击": "Page element click",
     "页面元素等待": "Page element wait",
@@ -1484,7 +1478,7 @@
         "name": ["每日领取连续登录奖励"],
         "description": ["使用官方连续登录奖励接口 按账号检查 7 天 14 天 28 天档位并领取可领取奖励 每账号每天最多检查一次 已领取的档位自动跳过"]
       },
-      "keep-accounts-active-hy3-skip-active-today": {
+      "keep-accounts-active-skip-active-today": {
         "name": ["逐账号例行发送 自动选免费模型 跳过今日已活跃账号"],
         "description": ["查询各账号活跃地图今日活跃状态 跳过今日已活跃的账号 对其余账号使用账号备份凭据新建云端会话发送 1+1= 自动检测模型列表 有免费额度的模型优先使用 没有免费额度时使用积分倍率最低的模型 不切换当前账号 单个账号失败不影响其他账号"]
       }

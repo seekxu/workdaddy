@@ -16,9 +16,8 @@ const readSource = (name) => fs.readFileSync(path.join(root, name), 'utf8').repl
 const daemonSource = readSource('daemon.js');
 const injectSource = readSource('inject.js');
 const builtinDir = path.join(root, 'builtin', 'automations');
-const presetName = 'keep-accounts-active-hy3-skip-active-today.json';
+const presetName = 'keep-accounts-active-skip-active-today.json';
 const presetPath = path.join(builtinDir, presetName);
-const legacyFixture = path.join(__dirname, '..', 'fixtures', 'legacy-keep-accounts-active-hy3-skip-active-today.json');
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 
 function tempDir(t, prefix) {
@@ -67,7 +66,7 @@ test('逐账号例行发送内置模板：手动可运行、独立应用可执�
   automation.configureAutomationRuntime({ version: 'test', profileId: 'workbuddy-cn', platform: process.platform });
   const preset = readJson(presetPath);
   const task = automation.validateTask(preset, 'workbuddy-cn');
-  assert.deepEqual([task.id, task.enabled, task.trigger.type, task.schedule.type], ['keep-accounts-active-hy3-skip-active-today', true, 'manual', 'manual']);
+  assert.deepEqual([task.id, task.enabled, task.trigger.type, task.schedule.type], ['keep-accounts-active-skip-active-today', true, 'manual', 'manual']);
   assert.equal(automation.canManuallyRunTask(task), true, '手动任务可立即运行');
   assert.equal(automation.taskRunsWithoutHostPage(task), true, '不依赖宿主页面');
   assert.equal(automation.taskRunsWithoutHostPage({ steps: [{ op: 'session.cloudCreate', message: '1+1=' }] }), true);
@@ -110,32 +109,24 @@ test('逐账号例行发送跳过今日已活跃账号，单账号发送失败�
   }
 });
 
-test('旧版公开任务未登记时被接管升级，其它内置模板的用户任务保持原样', (t) => {
-  const legacy = readJson(legacyFixture);
+test('未登记的同 ID 用户任务不会被内置模板自动接管', (t) => {
   const dir = tempDir(t, 'wbs-routine-adopt-');
   const store = path.join(dir, 'automations.json');
-  fs.writeFileSync(store, JSON.stringify([{ ...legacy, updatedAt: 123 }]));
+  const existing = {
+    schemaVersion: 3, id: 'keep-accounts-active-skip-active-today', name: '用户自建任务',
+    enabled: false, trigger: { type: 'manual' }, schedule: { type: 'manual' },
+    steps: [{ op: 'logic.delay', ms: 1000 }], updatedAt: 123,
+  };
+  fs.writeFileSync(store, JSON.stringify([existing]));
   const installed = automation.installBuiltinTask(dir, presetPath, PROFILES['workbuddy-cn']);
-  assert.equal(installed.status, 'upgraded', '历史版本被接管为当前内置模板');
-  const tasks = JSON.parse(fs.readFileSync(store, 'utf8'));
-  assert.equal(tasks.length, 1);
-  assert.equal(tasks[0].id, legacy.id);
-  assert.equal(JSON.stringify(tasks[0].steps).includes('session.cloudCreate'), true, '升级后改用云端发送与自动选模型');
+  assert.equal(installed.status, 'skipped');
+  assert.deepEqual(JSON.parse(fs.readFileSync(store, 'utf8')), [existing], '用户任务原样保留');
   const markers = JSON.parse(fs.readFileSync(path.join(dir, 'automation-builtins.json'), 'utf8'));
-  assert.equal(markers[legacy.id].managed, true);
-
-  const editedDir = tempDir(t, 'wbs-routine-edited-');
-  const editedStore = path.join(editedDir, 'automations.json');
-  const edited = { ...legacy, name: '逐账号例行发送（DeepSeek-V4.1-Flash，跳过活跃地图今日已活跃的账号）', enabled: false, updatedAt: 456 };
-  fs.writeFileSync(editedStore, JSON.stringify([edited]));
-  assert.equal(automation.installBuiltinTask(editedDir, presetPath, PROFILES['workbuddy-cn']).status, 'upgraded', '用户改名或换模型后的同 ID 旧任务也恢复为内置模板');
-  const upgraded = JSON.parse(fs.readFileSync(editedStore, 'utf8'))[0];
-  assert.equal(JSON.stringify(upgraded.steps).includes('session.cloudCreate'), true);
-  assert.equal(upgraded.enabled, false, '保留用户停用状态');
+  assert.equal(markers[existing.id].managed, false);
 
   const customDir = tempDir(t, 'wbs-routine-custom-');
   const customStore = path.join(customDir, 'automations.json');
-  const custom = { ...legacy, id: 'daily-growth-and-buddy', steps: [{ op: 'logic.delay', ms: 1000 }], updatedAt: 789 };
+  const custom = { ...existing, id: 'daily-growth-and-buddy', steps: [{ op: 'logic.delay', ms: 1000 }], updatedAt: 789 };
   fs.writeFileSync(customStore, JSON.stringify([custom]));
   assert.equal(automation.installBuiltinTask(customDir, path.join(builtinDir, 'buddy-travel.json'), PROFILES['workbuddy-cn']).status, 'skipped');
   assert.deepEqual(JSON.parse(fs.readFileSync(customStore, 'utf8')), [custom], '用户任务不被覆盖');
@@ -209,8 +200,8 @@ test('云端例行发送按模型目录选免费模型或最低倍率，并把�
   assert.deepEqual([fallbackReceipt.model, fallbackReceipt.modelSource], ['deepseek-v4.1-flash', 'lowest']);
 
   const explicit = routineDaemonSandbox({ catalog });
-  const explicitReceipt = await explicit.sandbox.routineCloudSend({ uid: 'u3' }, { message: '1+1=', model: 'hy3' });
-  assert.deepEqual([explicitReceipt.model, explicitReceipt.modelSource, explicit.calls.catalogs], ['hy3', 'specified', 0]);
+  const explicitReceipt = await explicit.sandbox.routineCloudSend({ uid: 'u3' }, { message: '1+1=', model: 'deepseek-v4.1-flash' });
+  assert.deepEqual([explicitReceipt.model, explicitReceipt.modelSource, explicit.calls.catalogs], ['deepseek-v4.1-flash', 'specified', 0]);
 
   const broken = routineDaemonSandbox({ catalogError: true, ledgerError: '账本只读' });
   const brokenReceipt = await broken.sandbox.routineCloudSend({ uid: 'u4' }, { message: '1+1=' });
@@ -269,7 +260,7 @@ test('查询账号状态用备份凭据读活跃地图且不切换当前账号',
   assert.equal(activityCalls, 1);
 });
 
-test('独立应用快照附阻断能力与 hy3 升级标记 面板展示能力边界且保留开关编辑操作', () => {
+test('独立应用快照附阻断能力 面板展示能力边界且保留开关编辑操作', () => {
   const start = daemonSource.indexOf('function buildAutomationSnapshot(raw = readAutomationRawSnapshot()) {');
   const end = daemonSource.indexOf('\n}\n', start) + 3;
   const sandbox = {
@@ -277,21 +268,19 @@ test('独立应用快照附阻断能力与 hy3 升级标记 面板展示能力�
     isTaskCompatible: () => true,
     taskRunsWithoutHostPage: (task) => task.standalone === true,
     blockingOpsForStandalone: (task) => task.standalone === true ? [] : ['dom.click', 'session.create'],
-    isStandaloneHy3KeepAliveTask: (task) => task.hy3 === true,
   };
   vm.createContext(sandbox);
   vm.runInContext(daemonSource.slice(start, end) + '\nthis.buildAutomationSnapshot = buildAutomationSnapshot;', sandbox);
   const snapshot = sandbox.buildAutomationSnapshot({
     signature: 's', runs: [], accountContext: null, markers: {},
-    tasks: [{ id: 'routine', standalone: true }, { id: 'host-only', standalone: false, hy3: true }],
+    tasks: [{ id: 'routine', standalone: true }, { id: 'host-only', standalone: false }],
   });
-  assert.deepEqual(snapshot.tasks.map((task) => [task.id, task.standaloneRunnable, task.standaloneBlockingOps, task.hy3KeepAlive]),
-    [['routine', true, [], false], ['host-only', false, ['dom.click', 'session.create'], true]]);
+  assert.deepEqual(snapshot.tasks.map((task) => [task.id, task.standaloneRunnable, task.standaloneBlockingOps]),
+    [['routine', true, []], ['host-only', false, ['dom.click', 'session.create']]]);
   assert.ok(injectSource.includes('task.manualRunnable && (!WDD_STANDALONE || task.standaloneRunnable)'), '独立应用按 standaloneRunnable 渲染立即运行按钮');
   assert.ok(!injectSource.includes('if (WDD_STANDALONE && task.manualRunnable && task.standaloneRunnable === false)'), '状态说明不再以 manualRunnable 为前提');
   assert.ok(injectSource.includes('if (WDD_STANDALONE && task.standaloneRunnable === false) return \'独立应用暂不支持\''), '所有阻断任务都给出状态说明');
   assert.ok(injectSource.includes('data-wbs-panel-overlay') && injectSource.includes('[data-wbs-panel-overlay],'), '弹层覆盖层纳入英文翻译作用域');
-  assert.ok(injectSource.includes('data-auto-hy3-upgrade') && injectSource.includes('升级为云端发送'), 'hy3 保活任务提供升级入口');
   assert.ok(injectSource.includes('"独立应用暂不支持部分任务 请查看阻断原因": "Some tasks are not supported in the standalone app. See the blocking reasons below"'), '顶部汇总提示条有英文译文');
 
   // 运行进度：daemon 下发 run.progress，面板按进度条与当前步骤渲染。
@@ -326,11 +315,10 @@ test('独立应用快照附阻断能力与 hy3 升级标记 面板展示能力�
   vm.createContext(i18n);
   vm.runInContext(injectSource.slice(dictStart, dictEnd), i18n);
   const name = readJson(presetPath).name;
-  assert.ok(injectSource.includes('"keep-accounts-active-hy3-skip-active-today": {'), '内置模板文案已登记');
+  assert.ok(injectSource.includes('"keep-accounts-active-skip-active-today": {'), '内置模板文案已登记');
   const translated = i18n.wbsTranslateString(name, 'en');
   assert.doesNotMatch(translated, /[\u4e00-\u9fff]/, '内置任务名称有英文译文');
   assert.equal(i18n.wbsTranslateString('独立应用暂不支持', 'en'), 'Not supported in the standalone app');
-  assert.equal(i18n.wbsTranslateString('升级为云端发送', 'en'), 'Upgrade to cloud sending');
   assert.equal(i18n.wbsTranslateString('独立应用暂不支持以下操作', 'en'), 'Not supported in the standalone app');
   assert.equal(i18n.wbsTranslateString('正在查询账号状态', 'en'), 'Checking account status');
   assert.equal(i18n.wbsTranslateString('正在云端发送消息', 'en'), 'Sending cloud message');

@@ -532,20 +532,6 @@ function handleApi(req, res) {
     });
   }
 
-  if (req.method === 'POST' && p === '/api/automations/hy3-upgrade') {
-    return readBody(req).then((body) => {
-      try {
-        if (!STANDALONE_WINDOW) return json(res, 409, { ok: false, error: '仅独立应用支持该升级' });
-        const id = String(body && body.id || '').trim();
-        const result = migrateStandaloneHy3Tasks(DATA_DIR, { id });
-        if (result.skipped) return json(res, 409, { ok: false, error: '该任务无需升级为云端发送' });
-        invalidateAutomationsCache();
-        wakeAutomationScheduler();
-        return json(res, 200, { ok: true, migrated: result.migrated, ...buildAutomationSnapshot() });
-      } catch (error) { return json(res, 400, { ok: false, error: error.message }); }
-    });
-  }
-
   if (req.method === 'POST' && p === '/api/automations/run') {
     return readBody(req).then((body) => {
       try {

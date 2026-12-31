@@ -1,12 +1,7 @@
 {
   "schemaVersion": 3,
-  "id": "keep-accounts-active-hy3-skip-active-today",
+  "id": "keep-accounts-active-skip-active-today",
   "revision": 9,
-  "adoptUnmarked": true,
-  "upgradeFromContentHashes": [
-    "498e7296faf798e3a47553296b1b3ae3a62f9e74f2cbed46f6c9c7aae58829ba",
-    "ca947d18659ce82ff96ff2ac53ede01f27f18602490a61d240d91eb6291a1577"
-  ],
   "name": "逐账号例行发送 自动选免费模型 跳过今日已活跃账号",
   "description": "查询各账号活跃地图今日活跃状态 跳过今日已活跃的账号 对其余账号使用账号备份凭据新建云端会话发送 1+1= 自动检测模型列表 有免费额度的模型优先使用 没有免费额度时使用积分倍率最低的模型 不切换当前账号 单个账号失败不影响其他账号",
   "enabled": true,

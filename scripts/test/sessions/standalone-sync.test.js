@@ -226,50 +226,6 @@ test('定时调度逐账号写入进度统计与脱敏失败原因 跳过不污�
   assert.equal(Array.from(automationRuns.values()).filter((item) => item.status === 'failed').length, 1, '跳过不污染失败统计');
 });
 
-test('启动不自动改写用户旧任务 仅主动升级做完整备份且签名不符的用户任务不动', () => {
-  const src = daemonSource();
-  assert.ok(!src.includes('try { migrateStandaloneHy3Tasks(); }'), '启动路径绝不自动迁移旧任务');
-  assert.ok(!src.includes('STANDALONE_HY3_MIGRATION_MARKER'), '不写任何迁移幂等标记');
-  assert.equal(src.split('migrateStandaloneHy3Tasks(').length - 1, 2, '迁移函数只定义一次且仅被主动升级接口调用');
-  const start = src.indexOf('// 仅用户主动点击「升级为云端发送」时才调用');
-  const end = src.indexOf('function runAutomationSchedules()', start);
-  assert.ok(start > 0 && end > start, '迁移函数必须可切片');
-  const automation = require('../../automation.js');
-  const legacy = { ...JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'legacy-keep-accounts-active-hy3-skip-active-today.json'), 'utf8')), updatedAt: 456 };
-  const custom = { ...legacy, id: 'custom-task', name: '自定义任务', updatedAt: 123, steps: [{ op: 'session.create', message: 'hello', model: 'hy3' }] };
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wdd-hy3-migrate-'));
-  const store = path.join(home, 'automations.json');
-  automation.writeAutomations(home, [legacy, custom]);
-  const beforeContent = fs.readFileSync(store, 'utf8');
-  const before = automation.readAutomations(home);
-  const sandbox = {
-    STANDALONE_WINDOW: true, DATA_DIR: home, Date, String, Object, Array,
-    fs, path, log: () => {},
-    readAutomations: (dir) => automation.readAutomations(dir),
-    writeAutomations: (dir, items) => automation.writeAutomations(dir, items),
-    migrateHy3TasksForStandalone: automation.migrateHy3TasksForStandalone,
-    isStandaloneHy3KeepAliveTask: automation.isStandaloneHy3KeepAliveTask,
-  };
-  vm.createContext(sandbox);
-  vm.runInContext(src.slice(start, end) + '\nthis.migrateStandaloneHy3Tasks = migrateStandaloneHy3Tasks;', sandbox);
-  const first = sandbox.migrateStandaloneHy3Tasks();
-  assert.equal(first.skipped, false);
-  assert.deepEqual(first.migrated, [legacy.id]);
-  const backups = fs.readdirSync(home).filter((name) => name.includes('.hy3-migration-') && name.endsWith('.bak'));
-  assert.equal(backups.length, 1, '迁移前保留完整备份文件');
-  assert.equal(fs.readFileSync(path.join(home, backups[0]), 'utf8'), beforeContent, '备份与迁移前内容逐字节一致');
-  const after = JSON.parse(fs.readFileSync(store, 'utf8'));
-  assert.equal(after.length, 2);
-  assert.equal(after[0].id, legacy.id);
-  assert.equal(after[0].enabled, legacy.enabled);
-  assert.equal(after[0].schedule.type, legacy.schedule.type);
-  assert.ok(automation.taskRunsWithoutHostPage(after[0]), '迁移后任务在独立应用可执行');
-  assert.deepEqual(after[1], before[1], '签名不符的用户任务完全不动');
-  assert.equal(fs.readdirSync(home).filter((name) => name.includes('migration.json')).length, 0, '不生成迁移标记文件');
-  assert.equal(sandbox.migrateStandaloneHy3Tasks().skipped, true, '已升级任务不再匹配签名 重复调用自然跳过');
-  assert.equal(fs.readdirSync(home).filter((name) => name.includes('.hy3-migration-') && name.endsWith('.bak')).length, 1, '重复调用不新增备份');
-});
-
 test('独立应用阻断任务保留启用停用开关与编辑复制删除批量操作', () => {
   const inject = fs.readFileSync(path.join(ROOT, 'inject.js'), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   const start = inject.indexOf('      var WBS_AUTO_BLOCK_LABELS = {');
@@ -296,7 +252,6 @@ test('独立应用能力子集与协议只保留云端安全 op 并采用免费�
     STANDALONE_WINDOW: true, Date, String, Object, Array, Error, JSON,
     PROFILE: { id: 'workbuddy-cn', capabilities: { growthDaily: true } },
     blockingOpsForStandalone: automation.blockingOpsForStandalone,
-    isStandaloneHy3KeepAliveTask: automation.isStandaloneHy3KeepAliveTask,
   };
   vm.createContext(sandbox);
   vm.runInContext(src.slice(start, end) +
@@ -319,17 +274,14 @@ test('独立应用能力子集与协议只保留云端安全 op 并采用免费�
     const protocol = sandbox.standaloneProtocolText(language, allowed.map((item) => sandbox.standaloneCapabilityItem(item)));
     assert.ok(protocol.includes('session.cloudCreate'), '明确云端发送口径');
     assert.ok(language === 'zh' ? /免费额度/.test(protocol) : /free-quota/.test(protocol), '协议说明免费模型优先');
-    assert.ok(!protocol.includes('hy3'), '协议不再要求 hy3');
     assert.doesNotMatch(protocol, /session\.create|session\.wait|dom\.click|switch:\s*true/);
   }
-  const legacy = { ...JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'legacy-keep-accounts-active-hy3-skip-active-today.json'), 'utf8')), updatedAt: 456 };
-  const hy3Repair = sandbox.standaloneRepairInfo(legacy, automation.blockingOpsForStandalone(legacy));
-  assert.equal(hy3Repair.upgradeable, true);
-  assert.equal(hy3Repair.endpoint, '/api/automations/hy3-upgrade');
-  assert.equal(Object.hasOwn(hy3Repair, 'templateEndpoint'), false, '不再返回新建云端任务模板地址');
-  const domRepair = sandbox.standaloneRepairInfo({ steps: [{ op: 'dom.click' }] }, ['dom.click']);
-  assert.equal(domRepair.upgradeable, false);
-  assert.equal(domRepair.action, 'edit-task');
+  const blockedTask = { steps: [{ op: 'dom.click' }] };
+  const repair = sandbox.standaloneRepairInfo(blockedTask, automation.blockingOpsForStandalone(blockedTask));
+  assert.equal(repair.action, 'edit-task');
+  assert.equal(repair.endpoint, '/api/automations');
+  assert.equal(Object.hasOwn(repair, 'templateEndpoint'), false, '不再返回新建云端任务模板地址');
+  assert.equal(Object.hasOwn(repair, 'upgradeable'), false);
 });
 
 test('结束态逐账号结果归集四类并保留脱敏原因与云端会话 ID 且不写官方会话库或托盘气泡', () => {
