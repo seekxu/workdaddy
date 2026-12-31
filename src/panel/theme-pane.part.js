@@ -1112,7 +1112,7 @@
     }
 
     // 自动更新 UI：查询 /api/update-check（force=1 每次面板打开都强制刷新，不受 daemon 6 小时缓存限制）
-    // → 有新版则 tab 红点 + 更新卡片 → 点击走 下载→校验→确认安装
+    // → 有新版则 tab 红点 + 更新卡片 → 点击走 下载→校验→自动安装
     function formatUpdateDate(value) {
       if (!value) return '';
       var d = new Date(value);
@@ -1405,7 +1405,7 @@
         prog.style.display = 'none';
         prog.innerHTML = '';
         prog._wbsLastLog = '';
-        prog._wbsInstallReadyShown = false;
+        prog._wbsLiveLog = null;
       }
       if (btn) { btn.style.display = ''; btn.disabled = false; btn.textContent = '立即更新'; }
       if (card) card.style.display = 'none';
@@ -1547,7 +1547,7 @@
           var activeProg = aboutPane.querySelector('#wbs-update-progress');
           if (btn) {
             btn.disabled = true;
-            btn.textContent = phase === 'ready' ? '安装新版本' : (phase === 'applying' ? '安装中' : '下载中');
+            btn.textContent = phase === 'ready' ? '准备安装' : (phase === 'applying' ? '安装中' : '下载中');
           }
           pollUpdateProgress(activeProg, btn, card).catch(function (e2) {
             updateInProgress = false;
@@ -1624,17 +1624,36 @@
       return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
     }
     function appendUpdateLog(prog, message) {
-      if (!prog || !message) return;
+      if (!prog || !message) return null;
       var text = String(message);
-      if (prog._wbsLastLog === text) return;
+      if (prog._wbsLastLog === text) return null;
       prog._wbsLastLog = text;
       prog.style.display = '';
       var line = document.createElement('div');
       line.className = 'wbs-update-log-line';
-      line.textContent = updateLogTimestamp() + ' ' + text;
+      var prefix = updateLogTimestamp() + ' ';
+      line._wbsTimePrefix = prefix;
+      line.textContent = prefix + text;
       prog.appendChild(line);
       while (prog.childNodes.length > 80) prog.removeChild(prog.firstChild);
       prog.scrollTop = prog.scrollHeight;
+      return line;
+    }
+    // 同一阶段的耗时每秒刷新在同一条日志里，既不重复刷屏，也避免从 13 秒才突然出现计时。
+    function appendLiveUpdateLog(prog, key, message) {
+      if (!prog || !message) return;
+      var text = String(message);
+      var live = prog._wbsLiveLog;
+      if (live && live.parentNode === prog && live._wbsLiveKey === key) {
+        live.textContent = (live._wbsTimePrefix || '') + text;
+        prog._wbsLastLog = text;
+        prog.scrollTop = prog.scrollHeight;
+        return;
+      }
+      var line = appendUpdateLog(prog, text);
+      if (!line) return;
+      line._wbsLiveKey = key;
+      prog._wbsLiveLog = line;
     }
     function formatDownloadRate(rate) {
       var n = Number(rate) || 0;
@@ -1703,8 +1722,8 @@
       return text;
     }
 
-    // 点击「立即更新」：后台下载并校验。Windows 下载完成后由用户明确打开
-    // 可见 Setup.exe；macOS 继续沿用原有自动安装与重启流程。
+    // 点击「立即更新」：后台下载并校验，完成后直接自动安装并重启，
+    // 不再要求用户二次确认安装。
     function startUpdate() {
       var btn = aboutPane.querySelector('#wbs-update-btn');
       var prog = aboutPane.querySelector('#wbs-update-progress');
@@ -1719,7 +1738,7 @@
       var startBar = card.querySelector('#wbs-update-bar');
       var startBarFill = card.querySelector('#wbs-update-bar-fill');
       renderUpdateBar(startBar, startBarFill, 0, false);
-      if (prog) { prog.innerHTML = ''; prog._wbsLastLog = ''; prog._wbsInstallReadyShown = false; appendUpdateLog(prog, '正在准备更新'); }
+      if (prog) { prog.innerHTML = ''; prog._wbsLastLog = ''; prog._wbsLiveLog = null; appendUpdateLog(prog, '正在准备更新'); }
       api('/api/update-download', { method: 'POST' }).then(function (d) {
         if (!d.ok) throw new Error(d.error || '下载失败');
         return pollUpdateProgress(prog, btn, card);
@@ -1739,27 +1758,7 @@
       });
     }
 
-    // 下载并校验完成后不自动安装：需用户再点一次「安装新版本」，
-    // 由 /api/update-apply 调用 apply-update.ps1 完成替换。
-    function showWindowsInstallReady(prog, btn, card, onInstall) {
-      // 每个下载结果只提示一次：否则每秒一次的状态轮询会不断重置按钮并重复刷日志，
-      // 用户看到的就成了「已校验 → 启动安装 → 已校验」的死循环。
-      if (prog) {
-        if (prog._wbsInstallReadyShown) return;
-        prog._wbsInstallReadyShown = true;
-      }
-      appendUpdateLog(prog, '更新包已校验 点击安装新版本继续');
-      var bar = card ? card.querySelector('#wbs-update-bar') : null;
-      var barFill = bar ? bar.querySelector('#wbs-update-bar-fill') : null;
-      renderUpdateBar(bar, barFill, 100, false);
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = '安装新版本';
-        btn.onclick = onInstall || null;
-      }
-    }
-
-    // 轮询 /api/update-status 直到下载完成 → 触发 apply → daemon 自我退出进入「重启等待」。
+    // 轮询 /api/update-status 直到下载完成 → 自动触发 apply → daemon 自我退出进入「重启等待」。
     // 重启期间 /api/update-status 会连接失败（daemon 已退出换文件）——这属于"正常重启"而非失败，
     // 继续重试直到新 daemon 起来并报告新版本号，才算完成。全程用分阶段文案反馈，不再一句「即将重启」了事。
     // 重启等待阶段的分阶段预估进度（替换/启动真实耗时不透明，按安装向导惯例分步推进，
@@ -1805,20 +1804,18 @@
           fn(value);
         }
         function renderRebootUi() {
-          var text = '正在重启';
+          var stage = '正在重启';
           var pct = 95;
           for (var i = 0; i < REBOOT_STEPS.length; i++) {
-            if (rebootElapsed >= REBOOT_STEPS[i].t) { text = REBOOT_STEPS[i].text; pct = REBOOT_STEPS[i].pct; }
+            if (rebootElapsed >= REBOOT_STEPS[i].t) { stage = REBOOT_STEPS[i].text; pct = REBOOT_STEPS[i].pct; }
           }
           var waited = Math.max(1, Math.round(rebootElapsed / 1000));
           if (rebootElapsed > 45000) {
             // 带上已等待时长：只写一句「启动较慢」看起来像卡死，用户无法判断到底在动还是停了。
-            text = '启动较慢 请稍候 已等待 ' + waited + ' 秒';
+            stage = '启动较慢 请稍候';
             pct = 99;
-          } else if (rebootElapsed > 12000) {
-            text += ' ' + waited + ' 秒';
           }
-          appendUpdateLog(prog, text);
+          appendLiveUpdateLog(prog, stage, stage + ' ' + waited + ' 秒');
           renderUpdateBar(bar, barFill, pct, false);
         }
         function checkRebootTimeout() {
@@ -1834,11 +1831,8 @@
           settle(reject, timeoutError);
           return true;
         }
-        // fireApply / enterRebootWait 必须定义在这里（Promise 作用域）而不是轮询回调内部：
-        // 按钮 onclick 走的是 startConfirmedInstall，它在轮询回调作用域之外，
-        // 一旦把这两个函数写在 setInterval 回调里，点击安装就会抛
-        // ReferenceError: fireApply is not defined——面板看起来毫无反应、反复提示
-        // 「更新包已校验」，安装流程一次都不会真正启动（apply.log 也不会生成）。
+        // fireApply / enterRebootWait 必须定义在这里（Promise 作用域），
+        // 供自动安装和重启等待共用，避免轮询回调里引用不到而中断安装流程。
         function fireApply() {
           if (rebooting || applyStarted) return;
           applyStarted = true;
@@ -1886,14 +1880,14 @@
           if (btn) btn.textContent = '重启中';
           startPoll(); // 进入重启等待必须保持轮询，否则永远等不到新版本
         }
-        function startConfirmedInstall() {
+        function startInstall() {
           if (applyStarted || rebooting) return;
           if (btn) { btn.disabled = true; btn.textContent = '安装中'; }
           appendUpdateLog(prog, '正在启动安装程序');
           applyRequestedAt = Date.now();
           updateInProgress = true;
           fireApply();
-          startPoll(); // 待安装阶段轮询已停，点安装后要恢复，才能看到重启结果
+          startPoll();
         }
         function runPoll() {
           rounds++;
@@ -2019,12 +2013,10 @@
                   settle(reject, staleError);
                   return;
                 }
-                // 不自动安装：下载校验成功后等用户确认，再调用 apply-update.ps1。
-                showWindowsInstallReady(prog, btn, card, startConfirmedInstall);
-                // 待安装阶段没有状态变化，停掉轮询；用户点「安装新版本」后由
-                // startConfirmedInstall 重新拉起，避免每秒空转请求。
-                updateInProgress = true;
-                stopPoll();
+                // 下载校验完成后直接自动安装，不再让用户二次点击确认。
+                appendUpdateLog(prog, '下载完成 准备安装');
+                renderUpdateBar(bar, barFill, 100, false);
+                startInstall();
               } else {
                 appendUpdateLog(prog, '下载完成 准备安装');
                 fireApply();

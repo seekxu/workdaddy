@@ -332,7 +332,7 @@ test('更新面板手动下载入口只打开官方 Release 页，直接失败�
     api: () => Promise.resolve({ ok: false, error: '下载启动失败' }),
   };
   vm.createContext(startBox);
-  const startSrc = slice(inject, 'function startUpdate() {', '// 下载并校验完成后不自动安装');
+  const startSrc = slice(inject, 'function startUpdate() {', '// 轮询 /api/update-status 直到下载完成');
   vm.runInContext(startSrc + '\nthis.start = startUpdate;', startBox);
   startBox.start();
   await new Promise((r) => setTimeout(r, 20));
