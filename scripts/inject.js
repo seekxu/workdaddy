@@ -3778,6 +3778,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '语言': 'Language', '中文': 'Chinese', '英语': 'English', 'English': 'English', '跟随系统': 'Follow system', '设置语言': 'Language', '首次打开时自动跟随系统语言 未匹配时使用英语': 'The first launch follows your system language. English is used when no match is found.', '语言设置已更新': 'Language updated',
     '暂不支持毛玻璃主题': 'Frosted glass theme is not supported', '默认': 'Default', 'WorkDaddy 主题': 'WorkDaddy theme', '毛玻璃': 'Frosted glass', 'ChatGPT 翡翠绿': 'ChatGPT Emerald', 'Gemini 紫色': 'Gemini Purple', 'Claude 暖陶': 'Claude Terracotta', 'DeepSeek 深海蓝': 'DeepSeek Ocean Blue', 'Kimi 银灰': 'Kimi Silver', 'MiniMax 绯橙': 'MiniMax Crimson', '紫色': 'Purple', '绯橙': 'Crimson', '主题外观': 'Theme appearance', '壁纸': 'Wallpaper', '头像': 'Avatar', '自定义壁纸': 'Custom wallpaper', '背景蒙版': 'Background overlay', '背景毛玻璃': 'Background blur', '恢复默认': 'Restore default', '恢复官方头像': 'Restore official avatar',
     '加载中': 'Loading…', '正在读取设置': 'Reading settings…', '查询中': 'Checking…', '当前筛选下没有会话': 'No sessions match the current filter', '该空间还没有会话': 'No sessions in this space yet', '未命名空间': 'Untitled space', '暂无进行中的会话': 'No active sessions', '暂无官方壁纸': 'No built-in wallpapers', '还没有自定义壁纸 先上传一张': 'No custom wallpapers yet. Upload one to start.', '壁纸加载中': 'Loading wallpapers…', '壁纸加载失败 daemon 不可达': 'Wallpaper loading failed (daemon unavailable)',
+    '删除该分组 不会删除目录中的文件': 'Delete this group; files in the folder are kept', '删除该分组': 'Delete group', '分组内当前没有会话': 'This group has no sessions', '删除后分组不再显示 不会删除目录中的文件': 'The group will be hidden; files in the folder are kept', '已删除分组': 'Group deleted', '删除分组失败': 'Could not delete group',
     '发送失败: ': 'Send failed: ', '发送失败': 'Send failed', '打开面板失败: ': 'Could not open panel: ', '设置失败: ': 'Settings failed: ', '设置失败': 'Settings failed', '请求失败': 'Request failed', '操作失败': 'Operation failed', '读取文件失败': 'Could not read file', '复制失败': 'Copy failed', '复制失败: ': 'Copy failed: ', '删除失败: ': 'Delete failed: ', '删除失败': 'Delete failed', '切换失败: ': 'Switch failed: ', '应用主题失败: ': 'Could not apply theme: ', '蒙版设置失败: ': 'Overlay setting failed: ', '毛玻璃设置失败: ': 'Blur setting failed: ', '诊断设置保存失败: ': 'Could not save diagnostics setting: ', '无法连接本地服务: ': 'Cannot connect to local service: ', '请确认守护进程已运行': 'Make sure the daemon is running', '请求构造失败: ': 'Request could not be built: ', '客户端接口定义异常 请重启或更新客户端': 'The client API definition is invalid. Restart or update the client',
     '执行中': 'Running', '已停用': 'Disabled', '示例': 'Examples', '手动触发': 'Manual trigger', '等待触发': 'Waiting for trigger', '上次已完成': 'Last completed', '上次失败': 'Last failed', '上次已停止': 'Last stopped',
     '失败阶段 ': 'Failure stage: ', '准备会话': 'Preparing session', '调用模型': 'Calling model', '执行任务': 'Running task',
@@ -23013,9 +23014,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         return '<button class="wbs-sess-groupbtn" type="button" data-sess-part="group-export" data-ws="' + escAttr(key) + '" data-gkind="' + escAttr(kind) + '"' +
           ' title="把该工作区全部会话打包导出 可重新导入" aria-label="导出该工作区">' + EXPORT_ICON + '</button>';
       }
-      function sessGroupDelete(key, kind) {
+      function sessGroupDelete(key, kind, spaceId, emptySpace) {
+        var canDeleteEmptySpace = kind === 'workspace' && !!spaceId && !!emptySpace;
         return '<button class="wbs-sess-groupbtn wbs-sess-groupdel" type="button" data-sess-part="group-delete" data-ws="' + escAttr(key) + '" data-gkind="' + escAttr(kind) + '"' +
-          ' title="删除该工作区下全部会话 已断联的账号副本保留" aria-label="删除该工作区">' +
+          ' data-space-id="' + escAttr(spaceId || '') + '"' + (canDeleteEmptySpace ? ' data-space-delete="1"' : '') +
+          ' title="' + escAttr(canDeleteEmptySpace ? '删除该分组 不会删除目录中的文件' : '删除该工作区下全部会话 已断联的账号副本保留') + '"' +
+          ' aria-label="' + escAttr(canDeleteEmptySpace ? '删除该分组' : '删除该工作区') + '">' +
           '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>';
       }
       // 组头类型图标：文字徽章换成 14px 图标，名称含义走 title 与 aria-label。
@@ -23229,7 +23233,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           '<div class="wbs-sess-group-head">' +
           groupToggleHtml +
           '<span class="wbs-sess-group-name">' + sessGroupIcon('space') + '<span data-wbs-i18n-skip="1" title="' + escAttr(groupTitle) + '">' + esc(groupLabel) + '</span></span>' +
-          (batch ? '' : workspaceLink + sessGroupExport(groupKey, 'workspace') + sessGroupDelete(groupKey, 'workspace')) +
+          (batch ? '' : workspaceLink + sessGroupExport(groupKey, 'workspace') + sessGroupDelete(groupKey, 'workspace', group.spaceId, arr.length === 0 && Number(group.spaceSessionCount || 0) === 0)) +
           sessGroupSize(arr) +
           sessGroupActivity(arr) +
           (batch && arr.length ? '<input type="checkbox" class="wbs-ws-check" data-ws="' + escAttr(groupKey) + '" data-sess-part="ws-check"' + (checkedAll ? ' checked' : '') + (wsMixed ? ' data-indeterminate="1" aria-checked="mixed"' : '') + ' title="' + escAttr(sessTr('全选该工作区')) + '" aria-label="' + escAttr(sessTr('全选该工作区')) + '">' : '') +
@@ -27279,6 +27283,37 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         return null;
       });
     }
+    // 空分组删除：官方 spaces 行做软删除，仅从列表/客户端隐藏，不删除真实目录文件。
+    function deleteEmptySpaceGroup(spaceId, groupKey) {
+      function run() {
+        return api('/api/sessions/space-delete', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: spaceId }),
+        }).then(function (data) {
+          if (!data || data.ok === false) throw new Error((data && data.error) || '删除分组失败');
+          sessionsState.spaces = (Array.isArray(sessionsState.spaces) ? sessionsState.spaces : []).filter(function (space) {
+            return String(space.id) !== String(spaceId);
+          });
+          if (sessionsState.wsExpanded) { try { delete sessionsState.wsExpanded[groupKey]; } catch (_) {} }
+          loadSessions();
+          toast('已删除分组', false, root);
+        }).catch(function (error) {
+          toast(String((error && error.message) || error || '删除分组失败'), true, root);
+        });
+      }
+      if (typeof confirmSessRisk === 'function') {
+        confirmSessRisk({
+          title: '删除分组',
+          lines: ['分组内当前没有会话', '删除后分组不再显示 不会删除目录中的文件'],
+          okText: '删除分组',
+          danger: true,
+          submit: run,
+        });
+      } else {
+        run();
+      }
+    }
     // 确认框里把落点写成人能核对的名单，不写「已选 N 个」这种要回看的数字。
     function syncTargetScopeText(uids) {
       if (!uids) return sessTr('全部账号');
@@ -28416,7 +28451,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           var delKey = groupDel.getAttribute('data-ws');
           var delKind = groupDel.getAttribute('data-gkind') || 'workspace';
           var delItems = groupSessionsForKey(delKey, delKind);
-          if (!delItems.length) { toast('该分组当前没有可删除的会话', true, root); return; }
+          if (!delItems.length) {
+            var delSpaceId = String(groupDel.getAttribute('data-space-id') || '');
+            if (delKind === 'workspace' && delSpaceId && groupDel.getAttribute('data-space-delete') === '1') {
+              deleteEmptySpaceGroup(delSpaceId, delKey);
+              return;
+            }
+            toast('该分组当前没有可删除的会话', true, root);
+            return;
+          }
           openDeleteModal(delItems.map(function (s) { return s.id; }));
           return;
         }

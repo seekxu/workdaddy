@@ -179,6 +179,7 @@ const {
   updateMeta,
   canonicalWorkspace,
   buildSpaceIndex,
+  isHiddenEmptySeedSpace,
   emptySpaceIndex,
   resolveSessionSpace,
   readAutoCopyConfig,

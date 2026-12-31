@@ -137,6 +137,7 @@ function buildSpaceIndex(spaces, folders) {
   // 实际目录用于悬停提示。优先级：空间自身目录 → 关联目录(space_folders) → 官方
   // 管理目录，最后这个只是兜底，不能当主标题。
   const createPathById = Object.create(null);
+  const folderCountById = Object.create(null);
   // 同一台机器上多个账号的工作目录可能完全相同（共享项目），同名目录在不同账号
   // 下可能是不同的空间。路径映射按 uid 分域，另保留一份无 uid 的全局映射给没有
   // user_id 的历史行兜底。
@@ -158,6 +159,8 @@ function buildSpaceIndex(spaces, folders) {
       order: Number(space && space.sort_order) || 0,
       pinned: Number(space && space.pinned) === 1,
       path: String((space && space.primary_folder_path) || '').trim(),
+      sourceKind: String((space && space.source_kind) || '').trim(),
+      folderCount: 0,
     };
     createPathById[id] = String((space && space.create_folder_path) || '').trim();
     addPath(space && space.primary_folder_path, id, uid);
@@ -166,14 +169,28 @@ function buildSpaceIndex(spaces, folders) {
   (Array.isArray(folders) ? folders : []).forEach((folder) => {
     const id = String((folder && folder.space_id) || '').trim();
     if (!byId[id]) return;
+    folderCountById[id] = (folderCountById[id] || 0) + 1;
     const folderPath = String((folder && folder.path) || '').trim();
     if (!byId[id].path && folderPath) byId[id].path = folderPath;
     addPath(folder && folder.path, id, byId[id].uid);
   });
   Object.keys(byId).forEach((id) => {
     if (!byId[id].path) byId[id].path = createPathById[id] || '';
+    byId[id].folderCount = folderCountById[id] || 0;
   });
   return { supported: true, byId, byPath };
+}
+
+// WorkBuddy 侧边栏的显示口径：deleted_at/status 之外还会隐藏「没有关联目录、
+// 也没有会话的 seed 空壳空间」。WorkDaddy 若原样列出这些空间，就会出现客户端
+// 已经看不到、这边还留着一堆空分组的问题。
+function isHiddenEmptySeedSpace(space) {
+  if (!space) return false;
+  const sourceKind = String(space.sourceKind || space.source_kind || '').trim();
+  if (sourceKind !== 'seed') return false;
+  if (Number(space.folderCount || 0) > 0) return false;
+  if (Number(space.sessionCount || 0) > 0) return false;
+  return !space.pinned;
 }
 
 // 优先用官方会话行上的 space_id；老会话没有这个字段时按 cwd 反查空间目录。
@@ -210,6 +227,7 @@ function resolveSessionSpace(row, index) {
     spacePathKey,
     emptySpaceIndex,
     buildSpaceIndex,
+    isHiddenEmptySeedSpace,
     resolveSessionSpace,
   };
 }

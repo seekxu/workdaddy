@@ -13,6 +13,31 @@ const routeStart = daemonSource.indexOf("if (req.method === 'POST' && p === '/ap
 const routeEnd = daemonSource.indexOf('\n  }\n', routeStart);
 assert.ok(routeStart > 0 && routeEnd > routeStart, '连接接口必须存在且有明确结束位置');
 const routeBody = daemonSource.slice(routeStart, routeEnd + 4);
+const spaceDeleteStart = daemonSource.indexOf("if (req.method === 'POST' && p === '/api/sessions/space-delete') {");
+const spaceDeleteEnd = daemonSource.indexOf('\n  }\n', spaceDeleteStart);
+assert.ok(spaceDeleteStart > 0 && spaceDeleteEnd > spaceDeleteStart, '空分组删除接口源码切片失败');
+const spaceDeleteBody = daemonSource.slice(spaceDeleteStart, spaceDeleteEnd + 4);
+
+async function callSpaceDelete(payload, options = {}) {
+  const calls = [];
+  const cache = { at: 99 };
+  const sandbox = {
+    ...lib, req: { method: 'POST', url: '/api/sessions/space-delete' }, p: '/api/sessions/space-delete', res: {},
+    readBody: () => Promise.resolve(payload),
+    json: (res, code, body) => { res.statusCode = code; res.body = body; return res; },
+    spaceIndexCache: cache,
+    sqliteQuery: async (sql, params) => {
+      if (/sqlite_schema/.test(sql)) return options.noSpaces ? [] : [{ name: 'spaces' }];
+      if (/FROM spaces WHERE id/.test(sql)) return options.missing ? [] : [{ id: params[0], user_id: 'uid-a', name: '空分组' }];
+      if (/FROM sessions WHERE space_id/.test(sql)) return [{ n: options.active || 0 }];
+      throw new Error('unexpected query: ' + sql);
+    },
+    sqliteRun: async (sql, params) => { calls.push({ sql, params }); },
+  };
+  sandbox.__run = vm.runInNewContext('(function () {' + spaceDeleteBody + '\n})', sandbox);
+  await sandbox.__run();
+  return { res: sandbox.res, calls, cache };
+}
 
 function temporaryDataDir(t, autoCopy) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workdaddy-session-connection-'));
@@ -135,4 +160,24 @@ test('任务组整组连接，非任务会话或归属校验失败整组回滚',
   const rawBefore = fs.readFileSync(path.join(rollbackDir, 'meta.json'), 'utf8');
   const rejected = await callConnection(rollbackDir, { scope: 'task', enabled: true, uids: ['uid-b'], ids: ['task-a', 'task-b'] }, { rows: rows.slice(0, 2), rejectUid: 'uid-b' });
   assert.deepEqual([rejected.statusCode, fs.readFileSync(path.join(rollbackDir, 'meta.json'), 'utf8')], [400, rawBefore], '中途失败必须还原字节');
+});
+
+test('删除空分组：软删官方 spaces 行，仍有活会话或参数非法时拒绝', async () => {
+  const ok = await callSpaceDelete({ id: 'space-empty' });
+  assert.deepEqual([ok.res.statusCode, ok.res.body.ok, ok.res.body.deleted], [200, true, true]);
+  assert.equal(ok.calls.length, 1);
+  assert.match(ok.calls[0].sql, /UPDATE spaces SET deleted_at = \?, updated_at = \?/);
+  assert.equal(ok.calls[0].params[2], 'space-empty');
+  assert.equal(ok.cache.at, 0);
+
+  const active = await callSpaceDelete({ id: 'space-has' }, { active: 2 });
+  assert.deepEqual([active.res.statusCode, active.calls.length], [409, 0]);
+  assert.match(active.res.body.error, /分组内还有会话/);
+
+  const missing = await callSpaceDelete({ id: 'space-missing' }, { missing: true });
+  assert.deepEqual([missing.res.statusCode, missing.calls.length], [404, 0]);
+  const noTable = await callSpaceDelete({ id: 'space-x' }, { noSpaces: true });
+  assert.equal(noTable.res.statusCode, 404);
+  const bad = await callSpaceDelete({ id: '../bad' });
+  assert.deepEqual([bad.res.statusCode, bad.calls.length], [400, 0]);
 });

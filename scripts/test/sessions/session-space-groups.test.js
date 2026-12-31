@@ -42,6 +42,23 @@ test('空间索引保留显示名与排序，按目录反查且以官方 space_i
   assert.equal(lib.resolveSessionSpace({ space_id: 'x', cwd: 'E:' + B + 'WorkDaddy' }, empty), null);
 });
 
+test('官方 seed 空壳空间按 WorkBuddy 侧边栏口径隐藏', () => {
+  const { createSharedPoolConfig } = require('../../../scripts/shared-pool-config.js');
+  const config = createSharedPoolConfig({ path, readMeta: () => ({}), writeMeta() {}, ensureAutoCopyMeta: (meta) => meta || {} });
+  const index = config.buildSpaceIndex([
+    { id: 'seed-empty', source_kind: 'seed', name: 'CodeBin', create_folder_path: 'D:\\proj' },
+    { id: 'seed-folder', source_kind: 'seed', name: '课程', create_folder_path: 'D:\\course' },
+    { id: 'user-empty', source_kind: 'user', name: '我的分组', create_folder_path: 'D:\\mine' },
+  ], [{ space_id: 'seed-folder', path: 'D:\\course' }]);
+  assert.deepEqual([index.byId['seed-empty'].sourceKind, index.byId['seed-empty'].folderCount], ['seed', 0]);
+  assert.deepEqual([index.byId['seed-folder'].folderCount, index.byId['user-empty'].sourceKind], [1, 'user']);
+  assert.equal(config.isHiddenEmptySeedSpace({ sourceKind: 'seed', folderCount: 0, sessionCount: 0, pinned: false }), true);
+  assert.equal(config.isHiddenEmptySeedSpace({ sourceKind: 'seed', folderCount: 0, sessionCount: 1, pinned: false }), false);
+  assert.equal(config.isHiddenEmptySeedSpace({ sourceKind: 'seed', folderCount: 1, sessionCount: 0, pinned: false }), false);
+  assert.equal(config.isHiddenEmptySeedSpace({ sourceKind: 'seed', folderCount: 0, sessionCount: 0, pinned: true }), false);
+  assert.equal(config.isHiddenEmptySeedSpace({ sourceKind: 'user', folderCount: 0, sessionCount: 0, pinned: false }), false);
+});
+
 test('多个账号共用同一目录时按账号分域取各自空间名', () => {
   const index = lib.buildSpaceIndex([
     { id: 'space-a', user_id: 'uid-a', name: 'A 的项目', create_folder_path: 'E:' + B + 'Shared', pinned: 0, sort_order: 0 },
@@ -160,6 +177,46 @@ test('无会话无空间保留空态，空列表仍刷新概要行', () => {
   let countCalls = 0;
   renderSessions([], [], {}, { updateSessCount: () => { countCalls += 1; } });
   assert.equal(countCalls, 1, '空列表分支也要走 updateSessCount');
+});
+
+test('空空间删除按钮携带分组信息，非空或被筛选挡住不按分组删除', () => {
+  const empty = renderSessions([], [
+    { id: 'space-empty', uid: 'uid-a', name: '空分组', order: 1, pinned: false, path: 'E:\\empty', sessionCount: 0 },
+  ]);
+  assert.match(empty.html, /data-sess-part="group-delete"[^>]*data-space-id="space-empty"[^>]*data-space-delete="1"/);
+  assert.match(empty.html, /删除该分组/);
+  const filtered = renderSessions([], [
+    { id: 'space-filtered', uid: 'uid-a', name: '被筛选挡住', order: 1, pinned: false, path: 'E:\\filtered', sessionCount: 4 },
+  ]);
+  assert.match(filtered.html, /data-space-id="space-filtered"/);
+  assert.doesNotMatch(filtered.html, /data-space-delete="1"/);
+  assert.match(filtered.html, /删除该工作区下全部会话/);
+});
+
+test('空分组删除调用空间删除接口并刷新列表', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'inject.js'), 'utf8').replace(/\r\n/g, '\n');
+  const start = source.indexOf('    function deleteEmptySpaceGroup(spaceId, groupKey) {');
+  const end = source.indexOf('    // 确认框里把落点写成人能核对的名单', start);
+  assert.ok(start > 0 && end > start, '删除空分组源码切片失败');
+  const calls = [], toasts = [];
+  const sandbox = {
+    api: (url, opts) => { calls.push({ url, opts }); return Promise.resolve({ ok: true }); },
+    sessionsState: { spaces: [{ id: 'space-empty', name: '空分组' }], wsExpanded: { 'uid-a::space:space-empty': 6 } },
+    loadSessions: () => { calls.push({ url: 'reload' }); return Promise.resolve({ ok: true }); },
+    toast: (message, isErr) => toasts.push({ message, isErr: !!isErr }), root: {},
+    confirmSessRisk: (opts) => opts.submit(),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(source.slice(start, end) + '\nthis.del = deleteEmptySpaceGroup;', sandbox);
+  sandbox.del('space-empty', 'uid-a::space:space-empty');
+  await new Promise((resolve) => setImmediate(resolve));
+  const req = calls.find((item) => item.url === '/api/sessions/space-delete');
+  assert.ok(req && req.opts.method === 'POST');
+  assert.deepEqual(JSON.parse(req.opts.body), { id: 'space-empty' });
+  assert.equal(calls.some((item) => item.url === 'reload'), true);
+  assert.equal(sandbox.sessionsState.spaces.length, 0);
+  assert.equal(sandbox.sessionsState.wsExpanded['uid-a::space:space-empty'], undefined);
+  assert.equal(toasts.some((item) => item.message === '已删除分组' && !item.isErr), true);
 });
 
 test('工作区半选状态随单条勾选实时更新', () => {

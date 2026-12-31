@@ -903,9 +903,12 @@
         return '<button class="wbs-sess-groupbtn" type="button" data-sess-part="group-export" data-ws="' + escAttr(key) + '" data-gkind="' + escAttr(kind) + '"' +
           ' title="把该工作区全部会话打包导出 可重新导入" aria-label="导出该工作区">' + EXPORT_ICON + '</button>';
       }
-      function sessGroupDelete(key, kind) {
+      function sessGroupDelete(key, kind, spaceId, emptySpace) {
+        var canDeleteEmptySpace = kind === 'workspace' && !!spaceId && !!emptySpace;
         return '<button class="wbs-sess-groupbtn wbs-sess-groupdel" type="button" data-sess-part="group-delete" data-ws="' + escAttr(key) + '" data-gkind="' + escAttr(kind) + '"' +
-          ' title="删除该工作区下全部会话 已断联的账号副本保留" aria-label="删除该工作区">' +
+          ' data-space-id="' + escAttr(spaceId || '') + '"' + (canDeleteEmptySpace ? ' data-space-delete="1"' : '') +
+          ' title="' + escAttr(canDeleteEmptySpace ? '删除该分组 不会删除目录中的文件' : '删除该工作区下全部会话 已断联的账号副本保留') + '"' +
+          ' aria-label="' + escAttr(canDeleteEmptySpace ? '删除该分组' : '删除该工作区') + '">' +
           '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>';
       }
       // 组头类型图标：文字徽章换成 14px 图标，名称含义走 title 与 aria-label。
@@ -1119,7 +1122,7 @@
           '<div class="wbs-sess-group-head">' +
           groupToggleHtml +
           '<span class="wbs-sess-group-name">' + sessGroupIcon('space') + '<span data-wbs-i18n-skip="1" title="' + escAttr(groupTitle) + '">' + esc(groupLabel) + '</span></span>' +
-          (batch ? '' : workspaceLink + sessGroupExport(groupKey, 'workspace') + sessGroupDelete(groupKey, 'workspace')) +
+          (batch ? '' : workspaceLink + sessGroupExport(groupKey, 'workspace') + sessGroupDelete(groupKey, 'workspace', group.spaceId, arr.length === 0 && Number(group.spaceSessionCount || 0) === 0)) +
           sessGroupSize(arr) +
           sessGroupActivity(arr) +
           (batch && arr.length ? '<input type="checkbox" class="wbs-ws-check" data-ws="' + escAttr(groupKey) + '" data-sess-part="ws-check"' + (checkedAll ? ' checked' : '') + (wsMixed ? ' data-indeterminate="1" aria-checked="mixed"' : '') + ' title="' + escAttr(sessTr('全选该工作区')) + '" aria-label="' + escAttr(sessTr('全选该工作区')) + '">' : '') +

@@ -1852,6 +1852,37 @@
         return null;
       });
     }
+    // 空分组删除：官方 spaces 行做软删除，仅从列表/客户端隐藏，不删除真实目录文件。
+    function deleteEmptySpaceGroup(spaceId, groupKey) {
+      function run() {
+        return api('/api/sessions/space-delete', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: spaceId }),
+        }).then(function (data) {
+          if (!data || data.ok === false) throw new Error((data && data.error) || '删除分组失败');
+          sessionsState.spaces = (Array.isArray(sessionsState.spaces) ? sessionsState.spaces : []).filter(function (space) {
+            return String(space.id) !== String(spaceId);
+          });
+          if (sessionsState.wsExpanded) { try { delete sessionsState.wsExpanded[groupKey]; } catch (_) {} }
+          loadSessions();
+          toast('已删除分组', false, root);
+        }).catch(function (error) {
+          toast(String((error && error.message) || error || '删除分组失败'), true, root);
+        });
+      }
+      if (typeof confirmSessRisk === 'function') {
+        confirmSessRisk({
+          title: '删除分组',
+          lines: ['分组内当前没有会话', '删除后分组不再显示 不会删除目录中的文件'],
+          okText: '删除分组',
+          danger: true,
+          submit: run,
+        });
+      } else {
+        run();
+      }
+    }
     // 确认框里把落点写成人能核对的名单，不写「已选 N 个」这种要回看的数字。
     function syncTargetScopeText(uids) {
       if (!uids) return sessTr('全部账号');
@@ -2989,7 +3020,15 @@
           var delKey = groupDel.getAttribute('data-ws');
           var delKind = groupDel.getAttribute('data-gkind') || 'workspace';
           var delItems = groupSessionsForKey(delKey, delKind);
-          if (!delItems.length) { toast('该分组当前没有可删除的会话', true, root); return; }
+          if (!delItems.length) {
+            var delSpaceId = String(groupDel.getAttribute('data-space-id') || '');
+            if (delKind === 'workspace' && delSpaceId && groupDel.getAttribute('data-space-delete') === '1') {
+              deleteEmptySpaceGroup(delSpaceId, delKey);
+              return;
+            }
+            toast('该分组当前没有可删除的会话', true, root);
+            return;
+          }
           openDeleteModal(delItems.map(function (s) { return s.id; }));
           return;
         }

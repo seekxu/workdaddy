@@ -161,7 +161,7 @@ test('会话页结构：组头无计数，批量动作只在概要行，其他�
   const row = injectSource.slice(rowAt, rowAt + 420);
   assert.ok(rowAt > 0 && /sessLinkControl\('session'[\s\S]*sessRowExport\(s\) \+ sessRowDelete\(s\)/.test(row));
   assert.ok(row.indexOf('wbs-sess-size') < row.indexOf('wbs-sess-check'), '勾选框在最右');
-  assert.match(injectSource, /workspaceLink \+ sessGroupExport\(groupKey, 'workspace'\) \+ sessGroupDelete\(groupKey, 'workspace'\)/);
+  assert.match(injectSource, /workspaceLink \+ sessGroupExport\(groupKey, 'workspace'\) \+ sessGroupDelete\(groupKey, 'workspace', group\.spaceId, arr\.length === 0 && Number\(group\.spaceSessionCount \|\| 0\) === 0\)/);
 
   assert.doesNotMatch(injectSource, /wbs-sess-other-modal|wbs-sess-other-dialog|wbs-sess-settings-modal/);
   const menu = injectSource.slice(injectSource.indexOf('id="wbs-sess-other-menu"'), injectSource.indexOf('id="wbs-sess-import-file"'));

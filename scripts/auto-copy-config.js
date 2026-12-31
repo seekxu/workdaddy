@@ -19,6 +19,7 @@ const {
   spacePathKey,
   emptySpaceIndex,
   buildSpaceIndex,
+  isHiddenEmptySeedSpace,
   resolveSessionSpace,
 } = sharedPoolConfig;
 
@@ -1477,6 +1478,7 @@ return {
   spacePathKey,
   emptySpaceIndex,
   buildSpaceIndex,
+  isHiddenEmptySeedSpace,
   resolveSessionSpace,
   ensureAutoCopyMeta,
   getAutoCopyConfigStats,

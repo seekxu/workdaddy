@@ -179,6 +179,7 @@ const {
   updateMeta,
   canonicalWorkspace,
   buildSpaceIndex,
+  isHiddenEmptySeedSpace,
   emptySpaceIndex,
   resolveSessionSpace,
   readAutoCopyConfig,
@@ -22550,9 +22551,17 @@ function handleApi(req, res) {
         spaceIndexCache = { at: Date.now(), value: emptySpaceIndex() };
         return spaceIndexCache.value;
       }
-      const spaces = await sqliteQuery(
-        'SELECT id, user_id, name, primary_folder_path, create_folder_path, pinned, sort_order FROM spaces WHERE deleted_at IS NULL OR deleted_at < 0;'
-      );
+      let spaces;
+      try {
+        spaces = await sqliteQuery(
+          'SELECT id, user_id, name, primary_folder_path, create_folder_path, pinned, sort_order, source_kind FROM spaces WHERE deleted_at IS NULL OR deleted_at < 0;'
+        );
+      } catch (_) {
+        // 老版本 WorkBuddy 的 spaces 表没有 source_kind 列。
+        spaces = await sqliteQuery(
+          'SELECT id, user_id, name, primary_folder_path, create_folder_path, pinned, sort_order FROM spaces WHERE deleted_at IS NULL OR deleted_at < 0;'
+        );
+      }
       let folders = [];
       if (tables.some((row) => row.name === 'space_folders')) {
         folders = await sqliteQuery('SELECT space_id, path FROM space_folders ORDER BY space_id, path;').catch(() => []);
@@ -22688,8 +22697,11 @@ function handleApi(req, res) {
               order: space.order || 0,
               pinned: !!space.pinned,
               path: space.path || '',
+              sourceKind: space.sourceKind || '',
+              folderCount: Number(space.folderCount) || 0,
               sessionCount: spaceSessionCount[space.id] || 0,
             }))
+            .filter((space) => !isHiddenEmptySeedSpace(space))
             .sort((a, b) => {
               if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
               if (a.order !== b.order) return a.order - b.order;
@@ -22874,6 +22886,43 @@ function handleApi(req, res) {
         }
         return json(res, 500, { ok: false, error: e.message });
       });
+  }
+  // 删除空分组：只隐藏官方 spaces 表里的空空间，不删除目录文件，也不碰仍有活会话的分组。
+  if (req.method === 'POST' && p === '/api/sessions/space-delete') {
+    return readBody(req).then(async (body) => {
+      try {
+        const id = String((body && body.id) || '').trim();
+        if (!id || id.length > 128 || /[^\x20-\x7e]/.test(id) || id.includes('/') || id.includes('\\') ||
+            id === '__proto__' || id === 'constructor' || id === 'prototype') {
+          return json(res, 400, { ok: false, error: '无效的分组 ID' });
+        }
+        const tables = await sqliteQuery("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'spaces';");
+        if (!tables.some((row) => row && row.name === 'spaces')) {
+          return json(res, 404, { ok: false, error: '当前客户端没有分组数据' });
+        }
+        const spaces = await sqliteQuery(
+          'SELECT id, user_id, name FROM spaces WHERE id = ? AND (deleted_at IS NULL OR deleted_at < 0) LIMIT 1;',
+          [id]
+        );
+        if (!spaces.length) return json(res, 404, { ok: false, error: '分组不存在或已删除' });
+        const active = await sqliteQuery(
+          "SELECT COUNT(*) AS n FROM sessions WHERE space_id = ? AND deleted_at IS NULL AND COALESCE(is_background_automation, 0) = 0;",
+          [id]
+        );
+        if (Number(active[0] && active[0].n) > 0) {
+          return json(res, 409, { ok: false, error: '分组内还有会话 请先删除或移出会话' });
+        }
+        const now = Date.now();
+        await sqliteRun(
+          'UPDATE spaces SET deleted_at = ?, updated_at = ? WHERE id = ? AND (deleted_at IS NULL OR deleted_at < 0);',
+          [now, now, id]
+        );
+        spaceIndexCache.at = 0;
+        return json(res, 200, { ok: true, id, deleted: true });
+      } catch (e) {
+        return json(res, 400, { ok: false, error: e.message });
+      }
+    });
   }
   // 自动复制一致性审计：GET /api/sessions/duplicates
   // 只读：返回重复成员、失效映射等诊断信息，不修改任何会话或元数据。
