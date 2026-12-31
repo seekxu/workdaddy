@@ -126,8 +126,8 @@ const accountCreditCache = createAccountCreditCache(DATA_DIR);
 const primaryAccountStore = createPrimaryAccountStore(DATA_DIR, (uid) => fs.existsSync(accountBackupFile(uid)));
 // 改动 daemon/inject/theme-patches/builtin 等运行资产后递增版本号，launcher 检测到版本不一致会强制重启内置代码。
 // 模型页额度：宿主不下发 freeQuota 时按官方 rate-limit progress 代查。
-const DAEMON_VERSION = '1.8.1';
-const DAEMON_BUILD_ID = 'release-1.8.1-standalone-app';
+const DAEMON_VERSION = '1.8.2';
+const DAEMON_BUILD_ID = 'release-1.8.2-standalone-app';
 // 进程启动时刻：面板重启等待用它和 pid 一起判断「服务确实换了一个进程」。
 // 只比版本号会在同版本重建包（版本号不变）时永远判不出结果。
 const DAEMON_STARTED_AT = Date.now();

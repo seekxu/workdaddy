@@ -112,7 +112,11 @@ test('真实面板 headless 冒烟：daemon 面板渲染、页签齐全、图标
   const panelUrl = `${base}/panel?window=1&ticket=${encodeURIComponent(ticket)}`;
   const page = await getText(panelUrl);
   assert.equal(page.status, 200);
-  assert.match(page.body, /<title>WorkDaddy v1\.8\.1<\/title>/);
+  const daemonSource = fs.readFileSync(path.join(ROOT, 'scripts', 'daemon.js'), 'utf8');
+  const versionMatch = daemonSource.match(/^const DAEMON_VERSION = '([^']+)';/m);
+  assert.ok(versionMatch, 'scripts/daemon.js 中找不到 DAEMON_VERSION');
+  const versionPattern = versionMatch[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(page.body, new RegExp(`<title>WorkDaddy v${versionPattern}</title>`));
   const icon = await getText(`${base}/panel/icon.ico`);
   assert.equal(icon.status, 200, '源码运行面板图标不应 404');
   assert.match(String(icon.headers['content-type'] || ''), /image\/x-icon/i);

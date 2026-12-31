@@ -2,7 +2,7 @@
 
 **给 WorkDaddy / CodeDaddy 的独立桌面面板**：多账号切换、会话同步、签到与自动化、主题外观和电脑管理都在一个窗口里。四个产品共用一套面板，分别适配 WorkBuddy、WorkBuddy AI、WorkBuddy Code CN（原 CodeBuddy CN）与 WorkBuddy Code（原 CodeBuddy）。
 
-![version](https://img.shields.io/badge/version-1.8.1-2f6feb) ![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-3fb950) ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+![version](https://img.shields.io/badge/version-1.8.2-2f6feb) ![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-3fb950) ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
 > **非官方开源项目**：本项目基于 [M87shaonv/workdaddy-M87](https://github.com/M87shaonv/workdaddy-M87) 的代码改造而来，从 v1.8.0 开始作为独立项目维护，后续不再跟随原仓库更新。与 WorkBuddy、WorkBuddy Code 官方及其团队无隶属关系，也未经其背书或赞助。项目以独立桌面应用运行面板，不向官方客户端注入脚本，不修改官方安装包；账号、会话与配置全部保存在本机。WorkBuddy、CodeBuddy 及相关名称、标识与资源归其权利人所有。
 
@@ -10,7 +10,7 @@
 
 - 仓库 [seekxu/workdaddy](https://github.com/seekxu/workdaddy) · CNB [iseekxu/workdaddy](https://cnb.cool/iseekxu/workdaddy)
 - 改造来源：[M87shaonv/workdaddy-M87](https://github.com/M87shaonv/workdaddy-M87)（仅保留来源说明，当前项目独立维护）
-- 当前版本：`1.8.1`，`DAEMON_BUILD_ID = release-1.8.1-standalone-app`
+- 当前版本：`1.8.2`，`DAEMON_BUILD_ID = release-1.8.2-standalone-app`
 - 支持平台：Windows 10/11、macOS 11+、Linux amd64 / arm64
 - 支持产品：WorkBuddy、WorkBuddy AI、WorkBuddy Code CN、WorkBuddy Code
 
@@ -165,7 +165,7 @@ node --test --test-timeout=120000 scripts/test/*/*.test.js
 
 ```powershell
 powershell -File tools/build/build-windows-native.ps1
-powershell -File tools/build/build-win-release.ps1 -Version 1.8.1
+powershell -File tools/build/build-win-release.ps1 -Version 1.8.2
 ```
 
 **单产品与其它平台构建**：

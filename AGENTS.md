@@ -77,18 +77,15 @@ node scripts/standalone-window.js --port 47840 --data-dir $data --icon scripts/W
    - Windows 构建示例：`powershell -File tools/build/build-win-release.ps1 -Version X.Y.Z`
    - 其它 `v1.8.0` 历史/来源说明不要改。
 
-4. **更新面板冒烟测试断言**：`scripts/test/ui/panel-smoke.test.js` 中的标题断言改为
-   `<title>WorkDaddy vX.Y.Z</title>`（注意正则中的转义点 `\.`）。
-
-5. **写发布说明**：新增 `docs/releases/vX.Y.Z.md`（UTF-8 无 BOM），格式要求：
+4. **写发布说明**：新增 `docs/releases/vX.Y.Z.md`（UTF-8 无 BOM），格式要求：
    - 唯一一级标题 `# vX.Y.Z`
    - 二级标题依次为 `## 更新`、`## 修复`，可选最后追加 `## 安全警告`
    - 不能出现三级及以上标题；不要在标题里加日期/链接
    - 建议测试项写入 `## 修复`，新功能写入 `## 更新`
 
-6. **按需更新架构文档**：如本次改动影响架构、模块划分、持久化数据或已完成的里程碑，更新 `docs/ARCHITECTURE.md` 的对应表格与“当前整理状态”；只做与本次发布相关的最小改动，不重写历史。发布链路的文件/模块说明保持与代码一致。
+5. **按需更新架构文档**：如本次改动影响架构、模块划分、持久化数据或已完成的里程碑，更新 `docs/ARCHITECTURE.md` 的对应表格与“当前整理状态”；只做与本次发布相关的最小改动，不重写历史。发布链路的文件/模块说明保持与代码一致。
 
-7. **本地校验**（全部通过再提交）：
+6. **本地校验**（全部通过再提交）：
 
    ```powershell
    node tools/release/release-notes.js --version X.Y.Z
@@ -100,7 +97,7 @@ node scripts/standalone-window.js --port 47840 --data-dir $data --icon scripts/W
    node tools/ci/check-test-inventory.js
    ```
 
-8. **提交并发布**（仅在明确需要发布时）：
+7. **提交并发布**（仅在明确需要发布时）：
    - 提交以上版本准备改动并推送到 `master`
    - 创建并推送 tag `vX.Y.Z`，触发 `.github/workflows/release.yml`
    - Release 流水线会从 `scripts/daemon.js` 读取版本，校验 tag 与 `check-release-config`，构建 24 个平台包 + `SHA256SUMS.txt` + `update-manifest.json`（共 26 个资产），发布后自动运行 CNB 镜像工作流（需 `release` 环境配置 `CNB_TOKEN`，未配置时自动跳过）
@@ -112,5 +109,4 @@ node scripts/standalone-window.js --port 47840 --data-dir $data --icon scripts/W
 - 漏改 `README.md` 的版本、buildId 或构建示例：`check-release-config.js` 失败。
 - `docs/releases/vX.Y.Z.md` 使用三级标题或缺少 `## 更新`/`## 修复`：`release-notes.js` / Release 流水线失败。
 - tag 名必须是 `vX.Y.Z`，且与 `DAEMON_VERSION` 完全一致。
-- 面板标题断言硬编码了版本号，发版时必须同步更新 `panel-smoke.test.js`。
 - Windows Runtime 轻量包不包含启动器/内置 Node/更新脚本/图标；构建会把这些保护文件的 SHA-256 写入 `package-manifest.json`，发布流水线汇总到 `update-manifest.json`，客户端发现与本地不一致会自动改用完整 Setup 包，发版时不要手工绕过这一步。
