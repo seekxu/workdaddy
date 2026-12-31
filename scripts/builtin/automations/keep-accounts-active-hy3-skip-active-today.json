@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 3,
+  "id": "keep-accounts-active-hy3-skip-active-today",
+  "revision": 9,
+  "adoptUnmarked": true,
+  "upgradeFromContentHashes": [
+    "498e7296faf798e3a47553296b1b3ae3a62f9e74f2cbed46f6c9c7aae58829ba",
+    "ca947d18659ce82ff96ff2ac53ede01f27f18602490a61d240d91eb6291a1577"
+  ],
+  "name": "逐账号例行发送 自动选免费模型 跳过今日已活跃账号",
+  "description": "查询各账号活跃地图今日活跃状态 跳过今日已活跃的账号 对其余账号使用账号备份凭据新建云端会话发送 1+1= 自动检测模型列表 有免费额度的模型优先使用 没有免费额度时使用积分倍率最低的模型 不切换当前账号 单个账号失败不影响其他账号",
+  "enabled": true,
+  "concurrency": {
+    "policy": "skip"
+  },
+  "trigger": {
+    "type": "manual",
+    "types": [],
+    "oncePerNavigation": true
+  },
+  "schedule": {
+    "type": "manual"
+  },
+  "variables": {},
+  "steps": [
+    {
+      "op": "account.forEach",
+      "accounts": "all",
+      "switch": false,
+      "steps": [
+        {
+          "op": "vars.set",
+          "key": "todayActive",
+          "value": false
+        },
+        {
+          "op": "logic.catch",
+          "steps": [
+            {
+              "op": "account.status",
+              "fields": [
+                "activity.today"
+              ],
+              "saveAs": "todayStatus"
+            },
+            {
+              "op": "vars.set",
+              "key": "todayActive",
+              "value": "{{vars.todayStatus.activity.is_active}}"
+            },
+            {
+              "op": "logic.if",
+              "condition": {
+                "left": "{{vars.todayActive}}",
+                "operator": "truthy"
+              },
+              "then": [
+                {
+                  "op": "log.write",
+                  "message": "账号 {account} 活跃地图今日已活跃 跳过发送",
+                  "params": {
+                    "account": "{{account.uid}}"
+                  }
+                }
+              ],
+              "else": [
+                {
+                  "op": "log.write",
+                  "message": "账号 {account} 活跃地图今日未活跃 准备发送",
+                  "params": {
+                    "account": "{{account.uid}}"
+                  }
+                }
+              ]
+            }
+          ],
+          "onError": [
+            {
+              "op": "vars.set",
+              "key": "todayActive",
+              "value": false
+            },
+            {
+              "op": "log.write",
+              "message": "账号 {account} 活跃状态查询失败 {reason} 按未活跃处理",
+              "params": {
+                "account": "{{account.uid}}",
+                "reason": "{{vars.error.message}}"
+              }
+            }
+          ]
+        },
+        {
+          "op": "logic.if",
+          "condition": {
+            "left": "{{vars.todayActive}}",
+            "operator": "falsy"
+          },
+          "then": [
+            {
+              "op": "logic.catch",
+              "steps": [
+                {
+                  "op": "logic.delay",
+                  "ms": 800
+                },
+                {
+                  "op": "session.cloudCreate",
+                  "message": "1+1=",
+                  "model": "auto",
+                  "timeoutMs": 90000,
+                  "saveAs": "receipt"
+                },
+                {
+                  "op": "log.write",
+                  "message": "账号 {account} 已发送 模型 {model} 来源 {source}",
+                  "params": {
+                    "account": "{{account.uid}}",
+                    "model": "{{vars.receipt.model}}",
+                    "source": "{{vars.receipt.modelSource}}"
+                  }
+                }
+              ],
+              "onError": [
+                {
+                  "op": "log.write",
+                  "message": "账号 {account} 本次发送未完成 {reason} 已跳过并继续下一个账号",
+                  "params": {
+                    "account": "{{account.uid}}",
+                    "reason": "{{vars.error.message}}"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "onSuccess": [
+    {
+      "op": "log.write",
+      "message": "逐账号例行发送完成 当前账号未切换",
+      "params": {}
+    }
+  ],
+  "onFailure": [
+    {
+      "op": "log.write",
+      "message": "逐账号例行发送中断 已跳过失败账号",
+      "params": {}
+    }
+  ]
+}

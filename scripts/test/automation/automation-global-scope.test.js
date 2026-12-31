@@ -88,7 +88,7 @@ test('保存范围决策：新建默认当前账号，显式 [] 全局，更新�
 function createRouteSandbox(t, currentUid) {
   const dataDir = temporaryDataDir(t);
   const start = daemonSource.indexOf("if (req.method === 'POST' && p === '/api/automations') {");
-  const end = daemonSource.indexOf("\n  }\n\n  if (req.method === 'POST' && p === '/api/automations/run') {", start);
+  const end = daemonSource.indexOf("\n  }\n\n  if (req.method === 'POST' && p === '/api/automations/hy3-upgrade') {", start);
   const guard = daemonSource.match(/function accountContextGuardError\(task\) \{[\s\S]*?\n\}/);
   assert.ok(start > 0 && end > start && guard, 'POST /api/automations 路由与守卫必须可定位');
   const sandbox = {
@@ -96,6 +96,7 @@ function createRouteSandbox(t, currentUid) {
     currentAccount: () => (currentUid ? { uid: currentUid } : null), readBuiltinAutomationMarkers: () => ({}),
     isSupportedTaskSchema, applyAutomationTaskAccountScopeForSave: applyTaskAccountScopeForSave, automationNormalizeAccountScopeInput: normalizeAccountScopeInput,
     AUTOMATION_ACCOUNT_SCOPE_KEY: ACCOUNT_SCOPE_KEY, scopeTaskToAccount, automationTaskAccountUids: taskAccountUids, PROFILE: { id: 'workbuddy-ai' }, DATA_DIR: dataDir,
+    STANDALONE_WINDOW: true, blockingOpsForStandalone: () => [], isStandaloneHy3KeepAliveTask: () => false, standaloneRepairInfo: () => null,
     invalidateAutomationsCache: () => {}, wakeAutomationScheduler: () => {}, log: () => {}, json: (res, code, obj) => { res.code = code; res.body = obj; return { code, body: obj }; },
   };
   vm.createContext(sandbox);

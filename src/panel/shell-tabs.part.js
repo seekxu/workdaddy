@@ -116,6 +116,22 @@
         if (!names.length) names.push('手动触发');
         return names.map(function (name) { return '<span class="wbs-auto-trigger-chip">' + esc(name) + '</span>'; }).join('');
       }
+      var WBS_AUTO_BLOCK_LABELS = {
+        'dom.find': '页面元素查找', 'dom.click': '页面元素点击', 'dom.wait': '页面元素等待',
+        'dom.readText': '页面文本读取', 'dom.readAttribute': '页面属性读取',
+        'session.create': '宿主会话创建', 'session.sendCurrent': '宿主会话发送',
+        'session.waitReply': '宿主会话回复等待', 'session.wait': '宿主会话等待',
+        'account.forEach.switch': '宿主账号切换', 'notify.session': '宿主会话通知',
+        'notify.afterAllTasks': '全部任务完成汇报'
+      };
+      function standaloneOpLabel(op) {
+        return wbsTranslateString(WBS_AUTO_BLOCK_LABELS[op] || '不支持的操作', WBS_LANGUAGE) + ' ' + String(op || '');
+      }
+      function standaloneBlockingOps(task) {
+        var ops = task && Array.isArray(task.standaloneBlockingOps) ? task.standaloneBlockingOps : null;
+        if (ops) return ops.filter(function (op) { return typeof op === 'string' && op; });
+        return task && task.standaloneRunnable === false ? ['不支持的操作'] : [];
+      }
       function taskStatusLabel(task, run, stopping) {
         if (task.compatible === false) return '任务不兼容';
         if (stopping) return '正在停止';
@@ -124,10 +140,90 @@
           var label = phases[run.phase] || '执行中';
           return label + (run.sync ? ' ' + run.sync.processed + '/' + run.sync.total : '');
         }
-        if (!task.enabled && !task.manualRunnable) return '已停用';
+        if (!task.enabled) return '已停用';
+        if (WDD_STANDALONE && task.standaloneRunnable === false) return '独立应用暂不支持';
         var events = task.trigger && (Array.isArray(task.trigger.types) ? task.trigger.types : [task.trigger.type]) || [];
         if (task.schedule && task.schedule.type === 'once' && new Date(task.schedule.at).getTime() + 60000 <= Date.now() && !events.some(function (type) { return type && type !== 'manual'; })) return '定时已结束';
         return task.manualRunnable ? '手动运行' : '等待触发';
+      }
+      function runProgressInfo(run) {
+        var p = run && run.progress;
+        if (!p || typeof p !== 'object') return null;
+        var total = Math.max(0, Number(p.total) || 0);
+        var current = Math.max(0, Number(p.current) || 0);
+        if (total > 0) current = Math.min(current, total);
+        var label = String(p.label || '').trim();
+        var account = String(p.account || '').trim();
+        if (!total && !label && !account) return null;
+        return { total: total, current: current, label: label, account: account, percent: total > 0 ? Math.max(0, Math.min(100, Math.round(current / total * 100))) : 0 };
+      }
+      function runMaskAccount(value) {
+        var s = String(value == null ? '' : value).trim();
+        if (!s || /\*/.test(s)) return s;
+        if (/^\d{7,}$/.test(s)) return s.slice(0, 3) + '****' + s.slice(-4);
+        return s.length > 10 ? s.slice(0, 6) : s;
+      }
+      function runFailureReason(item) {
+        return String(item && (item.reason || item.text) || '')
+          .replace(/\r?\n/g, ' ')
+          .replace(/bearer\s+[A-Za-z0-9._~+/-]+/gi, 'Bearer 已隐藏')
+          .replace(/(authorization|cookie|token|secret|password|api[_-]?key)\s*[:=]\s*[^\s,;]+/gi, '$1 已隐藏')
+          .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '凭据已隐藏')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 120);
+      }
+      function runStatsInfo(run) {
+        var p = run && run.progress;
+        var summary = run && run.summary && typeof run.summary === 'object' ? run.summary : null;
+        var successItems = summary && Array.isArray(summary.success) ? summary.success : [];
+        var failedItems = summary && Array.isArray(summary.failed) ? summary.failed.slice(0, 100) : [];
+        var conversationIds = summary && Array.isArray(summary.conversationIds) ? summary.conversationIds.slice(0, 100) : [];
+        var success = Math.max(0, Number(p && p.success) || 0, successItems.length);
+        var failed = Math.max(0, Number(p && p.failed) || 0, failedItems.length);
+        var progressFailures = p && Array.isArray(p.failures) ? p.failures.slice(0, 100) : [];
+        var seenFailure = Object.create(null);
+        var allFailures = failedItems.concat(progressFailures).filter(function (item) {
+          var key = String(item && item.account || '') + '|' + runFailureReason(item);
+          if (!key || seenFailure[key]) return false;
+          seenFailure[key] = 1; return true;
+        });
+        var phoneFailures = allFailures.filter(function (item) {
+          var acct = String(item && item.account || '').trim();
+          return /\*/.test(acct) || /^\d{7,}$/.test(acct);
+        });
+        var failures = phoneFailures.length ? phoneFailures : allFailures;
+        if (!failures.length && (Number(p && p.failed) > 0 || (run && (run.failureReason || run.error)))) {
+          failures = [{ account: '', reason: String((run && (run.failureReason || run.error)) || '账号执行失败') }];
+        }
+        failed = failures.length || failed;
+        if (!summary && !success && !failed && !failures.length && !conversationIds.length) return null;
+        return { success: success, failed: failed, failures: failures, conversationIds: conversationIds };
+      }
+      function runStatsHtml(stats) {
+        if (!stats || !stats.success) return '';
+        return '<div class="wbs-auto-run-stats"><span class="wbs-auto-run-stat success">' +
+          esc(wbsTranslateString('成功运行 ' + stats.success + ' 个账号', WBS_LANGUAGE)) + '</span></div>';
+      }
+      function runFailureReasonsHtml(stats) {
+        var items = stats && Array.isArray(stats.failures) ? stats.failures : [];
+        if (!items.length) return '';
+        return '<div class="wbs-auto-run-reasons"><div class="wbs-auto-run-reasons-title">' + esc(wbsTranslateString('失败原因', WBS_LANGUAGE)) + '</div>' +
+          items.map(function (item) {
+            return '<div class="wbs-auto-run-reason failed"><span class="wbs-auto-run-reason-account">' + esc(runMaskAccount(item && item.account)) + '</span>' +
+              '<span class="wbs-auto-run-reason-text">' + esc(wbsTranslateString(runFailureReason(item), WBS_LANGUAGE)) + '</span></div>';
+          }).join('') + '</div>';
+      }
+      function runConversationIdsHtml(stats) {
+        var items = stats && Array.isArray(stats.conversationIds) ? stats.conversationIds : [];
+        if (!items.length) return '';
+        var copyText = items.map(function (item) { return (item && item.account || '') + ' ' + (item && item.id || ''); }).join('\n');
+        return '<div class="wbs-auto-run-reasons wbs-auto-run-conv"><div class="wbs-auto-run-reasons-title">' + esc(wbsTranslateString('云端会话 ID', WBS_LANGUAGE)) + '</div>' +
+          items.map(function (item) {
+            return '<div class="wbs-auto-run-reason"><span class="wbs-auto-run-reason-account">' + esc(runMaskAccount(item && item.account)) + '</span>' +
+              '<span class="wbs-auto-run-reason-text">' + esc((item && item.id) || '') + '</span></div>';
+          }).join('') +
+          '<button type="button" class="wbs-auto-textbtn" data-auto-copy-conv="' + escAttr(copyText) + '">' + esc(wbsTranslateString('复制会话 ID', WBS_LANGUAGE)) + '</button></div>';
       }
       function lastRunLabel(run) {
         if (!run || run.status === 'running') return '';
@@ -194,6 +290,11 @@
         if (!list) return;
         if (count) count.textContent = automationState.tasks.length ? String(automationState.tasks.length) : '';
         var noticeText = automationAccountContextNotice(automationState.accountContext);
+        var blockedCount = WDD_STANDALONE ? automationState.tasks.filter(function (item) { return item && item.standaloneRunnable === false; }).length : 0;
+        if (blockedCount > 0) {
+          var blockedNotice = wbsTranslateString('独立应用暂不支持部分任务 请查看阻断原因', WBS_LANGUAGE);
+          noticeText = noticeText ? noticeText + ' ' + blockedNotice : blockedNotice;
+        }
         var notice = noticeText ? '<div class="wbs-auto-notice" role="note">' + esc(noticeText) + '</div>' : '';
         var scrollTop = list.scrollTop;
         list.innerHTML = notice;
@@ -214,11 +315,15 @@
           var builtin = wbsIsBuiltinAutomation(task);
           // 内置任务由程序维护且必须保留：不出现在批量勾选与删除入口。
           var check = automationState.batchMode && !builtin ? '<label class="wbs-auto-check"><input type="checkbox" data-auto-select="' + escAttr(task.id) + '"' + (automationState.selected[task.id] ? ' checked' : '') + '><span></span></label>' : '';
-          var stateClass = active ? 'running' : !task.enabled && !task.manualRunnable ? 'off' : 'idle';
+          var blockedOps = standaloneBlockingOps(task);
+          var standaloneBlocked = WDD_STANDALONE && task.standaloneRunnable === false;
+          var stateClass = active ? 'running' : !task.enabled || standaloneBlocked ? 'off' : 'idle';
           var action = running ? '<button type="button" class="wbs-auto-icon is-running' + (stopping ? ' is-stopping' : '') + '" data-auto-stop="' + escAttr(run.id) + '" title="' + (stopping ? '正在停止' : '停止本次执行') + '" aria-label="' + (stopping ? '正在停止' : '停止本次执行') + '" aria-busy="true"' + (stopping ? ' disabled' : '') + '>' + (stopping ? AUTO_STOPPING_SVG : AUTO_STOP_SVG) + '</button>'
-            : (task.manualRunnable && !WDD_STANDALONE) ? '<button type="button" class="wbs-auto-icon" data-auto-run="' + escAttr(task.id) + '" title="立即运行" aria-label="立即运行">' + MODEL_ENABLE_SVG + '</button>' : '';
+            : (task.manualRunnable && (!WDD_STANDALONE || task.standaloneRunnable)) ? '<button type="button" class="wbs-auto-icon" data-auto-run="' + escAttr(task.id) + '" title="立即运行" aria-label="立即运行">' + MODEL_ENABLE_SVG + '</button>' : '';
           var update = typeof updateForTask === 'function' ? updateForTask(task) : null;
           var failInfo = runFailureInfo(run);
+          var runStatsForFail = runStatsInfo(run);
+          if (failInfo && runStatsForFail && /部分账号 Buddy 操作失败 请查看运行记录/.test(failInfo.reason || '')) failInfo = null;
           var failTitle = failInfo
             ? ((failInfo.stage ? '失败阶段 ' + failInfo.stage + ' ' : '') + (failInfo.reason ? '原因 ' + failInfo.reason : '')).trim()
             : '';
@@ -235,12 +340,33 @@
           var lastRunHtml = lastLabel
             ? '<span class="wbs-auto-last-run' + (run.status === 'failed' ? ' failed' : '') + '"' + (failTitle ? ' title="' + escAttr(failTitle) + '"' : '') + '>' + esc(lastLabel) + '</span>'
             : '';
+          var progressInfo = running && !stopping ? runProgressInfo(run) : null;
+          var progressHtml = '';
+          if (progressInfo) {
+            progressHtml = '<div class="wbs-auto-progress"' + (progressInfo.total > 0 ? ' role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="' + progressInfo.total + '" aria-valuenow="' + progressInfo.current + '"' : '') + '>' +
+              (progressInfo.total > 0 ? '<div class="wbs-auto-progress-track"><span style="width:' + progressInfo.percent + '%"></span></div>' : '') +
+              '<div class="wbs-auto-progress-text">' +
+              (progressInfo.total > 0 ? '<span class="wbs-auto-progress-count">' + esc(progressInfo.current + '/' + progressInfo.total) + '</span>' : '') +
+              (progressInfo.account ? '<span class="wbs-auto-progress-account">' + esc(progressInfo.account) + '</span>' : '') +
+              (progressInfo.label ? '<span class="wbs-auto-progress-label">' + esc(progressInfo.label) + '</span>' : '') +
+              '</div></div>';
+          }
+          var runStats = runStatsForFail;
+          var statsHtml = runStatsHtml(runStats) + runFailureReasonsHtml(runStats);
+          var blockedLine = standaloneBlocked
+            ? '<div class="wbs-auto-block-line" role="note">' + esc(wbsTranslateString('独立应用暂不支持以下操作', WBS_LANGUAGE)) + blockedOps.map(function (op) { return '<span class="wbs-auto-block-chip" title="' + escAttr(op) + '">' + esc(standaloneOpLabel(op)) + '</span>'; }).join('') + '</div>' +
+              '<div class="wbs-auto-fix-guide" role="note">' + esc(wbsTranslateString('修复方法 在编辑里把宿主会话创建与会话等待换成云端发送步骤 关闭账号切换', WBS_LANGUAGE)) + '</div>' +
+              '<div class="wbs-auto-fix-guide" role="note">' + esc(wbsTranslateString('可以在编辑里手动修改 也可以点升级为云端发送由你自己决定是否替换', WBS_LANGUAGE)) + '</div>'
+            : '';
+          var upgradeBtn = WDD_STANDALONE && task.hy3KeepAlive
+            ? '<button type="button" class="wbs-auto-textbtn wbs-auto-hy3-upgrade" data-auto-hy3-upgrade="' + escAttr(task.id) + '" title="' + escAttr('升级为云端发送') + '">' + esc(wbsTranslateString('升级为云端发送', WBS_LANGUAGE)) + '</button>'
+            : '';
           row.innerHTML = '<div class="wbs-auto-row-head">' + check + '<div class="wbs-auto-name"' + (wbsBuiltinAutomationText(task, 'name') ? '' : ' data-wbs-i18n-skip="1"') + ' title="' + escAttr(task.name) + '">' + esc(task.name) + (update ? '<span class="wbs-auto-update-badge">有新版</span>' : '') + '</div>' +
             (WDD_STANDALONE ? '' : '<button type="button" class="wbs-auto-review" data-auto-review="' + escAttr(task.id) + '" title="安全评估"' + (automationState.reviewingId ? ' disabled' : '') + '>' + (automationState.reviewingId === task.id ? '评估中' : '安全评估') + '</button>') +
             '<label class="wbs-switch wbs-auto-enabled" title="' + (task.manualRunnable ? '手动任务无需自动触发' : '启用自动触发') + '"' + (task.manualRunnable || task.compatible === false ? ' hidden' : '') + '><input type="checkbox" data-auto-enabled="' + escAttr(task.id) + '" aria-label="启用自动触发"' + (task.enabled ? ' checked' : '') + '><span class="wbs-switch-slider"></span></label></div>' +
             (task.description ? '<div class="wbs-auto-description"' + (wbsBuiltinAutomationText(task, 'description') ? '' : ' data-wbs-i18n-skip="1"') + ' title="' + escAttr(task.description) + '">' + esc(task.description) + '</div>' : '') +
             '<div class="wbs-auto-row-foot"><div class="wbs-auto-details"><div class="wbs-auto-triggers" aria-label="触发方式">' + triggerBadgesHtml(task) + '</div><div class="wbs-auto-state-line"><span class="wbs-auto-state ' + stateClass + '">' + esc(taskStatusLabel(task, run, stopping)) + '</span>' +
-            lastRunHtml + streakLine + '</div>' + failLine + '</div><div class="wbs-auto-actions">' + action +
+            lastRunHtml + streakLine + '</div>' + progressHtml + statsHtml + failLine + blockedLine + '</div><div class="wbs-auto-actions">' + upgradeBtn + action +
             '<button type="button" class="wbs-auto-icon" data-auto-logs="' + escAttr(task.id) + '" title="运行日志" aria-label="运行日志">' + AUTO_LOG_SVG + '</button><button type="button" class="wbs-auto-icon" data-auto-edit="' + escAttr(task.id) + '" title="编辑" aria-label="编辑">' + MODEL_EDIT_SVG + '</button><button type="button" class="wbs-auto-icon" data-auto-copy="' + escAttr(task.id) + '" title="复制" aria-label="复制">' + MODEL_COPY_SVG + '</button>' + (builtin ? '' : '<button type="button" class="wbs-auto-icon danger" data-auto-delete="' + escAttr(task.id) + '" title="删除" aria-label="删除">' + TRASH_SVG + '</button>') + '</div></div>';
           list.appendChild(row);
         });
@@ -253,10 +379,12 @@
         return JSON.stringify([
           (tasks || []).map(function (task) {
             return [task.id, task.enabled, task.updatedAt, task.revision, task.name, task.description,
-              task.compatible, task.manualRunnable, task.schedule, task.trigger];
+              task.compatible, task.manualRunnable, task.standaloneRunnable, task.standaloneBlockingOps, task.hy3KeepAlive, task.schedule, task.trigger];
           }),
           (runs || []).map(function (run) {
-            return [run.id, run.taskId, run.status, run.phase, run.startedAt, run.finishedAt, run.error, run.failureStage, run.failureReason, run.stopRequested];
+            return [run.id, run.taskId, run.status, run.phase, run.startedAt, run.finishedAt, run.error, run.failureStage, run.failureReason, run.stopRequested,
+              run.progress ? [run.progress.current, run.progress.total, run.progress.account, run.progress.label, run.progress.success, run.progress.skipped, run.progress.failed, run.progress.failures, run.progress.skips] : null,
+              run.summary ? [run.summary.success, run.summary.traveling, run.summary.skipped, run.summary.failed, run.summary.conversationIds] : null];
           }),
           accountContext ? [accountContext.unknown, accountContext.scoped, accountContext.reason, accountContext.degraded] : null,
         ]);
@@ -566,13 +694,16 @@
         mask.remove();
         if (mask.__wbsFocusBefore && mask.__wbsFocusBefore.isConnected) mask.__wbsFocusBefore.focus();
       }
-      function showAutomationConfirm(title, bodyText, onConfirm, confirmText) {
+      function showAutomationConfirm(title, bodyText, onConfirm, confirmText, okClass) {
         var mask = document.createElement('div');
         mask.className = 'wbs-modal-mask wbs-modal-mask-panel';
+        mask.setAttribute('data-wbs-panel-overlay', '');
         mask.innerHTML = '<div class="wbs-modal" role="dialog" aria-modal="true"><div class="wbs-modal-title"></div><div class="wbs-modal-body"></div><div class="wbs-modal-actions"><button class="wbs-modal-btn" type="button" data-auto-confirm="cancel">取消</button><button class="wbs-modal-btn wbs-modal-danger" type="button" data-auto-confirm="ok">删除</button></div></div>';
         mask.querySelector('.wbs-modal-title').textContent = title;
         mask.querySelector('.wbs-modal-body').textContent = bodyText;
-        mask.querySelector('[data-auto-confirm="ok"]').textContent = confirmText || '删除';
+        var okButton = mask.querySelector('[data-auto-confirm="ok"]');
+        okButton.textContent = confirmText || '删除';
+        if (okClass) okButton.className = 'wbs-modal-btn ' + okClass;
         (panel || root).appendChild(mask);
         function close() { closePanelModal(mask); }
         mask.addEventListener('click', function (event) {
@@ -605,6 +736,29 @@
             var started = document.createElement('span'); started.textContent = (WBS_LANGUAGE === 'en' ? 'Started: ' : '开始时间 ') + new Date(Number(run.startedAt || 0)).toLocaleString(WBS_LANGUAGE === 'en' ? 'en-US' : 'zh-CN'); facts.appendChild(started);
             var finished = document.createElement('span'); finished.textContent = (WBS_LANGUAGE === 'en' ? 'Finished: ' : '结束时间 ') + (run.finishedAt ? new Date(Number(run.finishedAt)).toLocaleString(WBS_LANGUAGE === 'en' ? 'en-US' : 'zh-CN') : (WBS_LANGUAGE === 'en' ? 'Still running' : '尚未结束')); facts.appendChild(finished);
             item.appendChild(facts);
+            var logProgress = runProgressInfo(run);
+            if (logProgress) {
+              var bar = document.createElement('div'); bar.className = 'wbs-auto-progress';
+              bar.innerHTML = (logProgress.total > 0 ? '<div class="wbs-auto-progress-track"><span style="width:' + logProgress.percent + '%"></span></div>' : '') +
+                '<div class="wbs-auto-progress-text">' +
+                (logProgress.total > 0 ? '<span class="wbs-auto-progress-count">' + esc(logProgress.current + '/' + logProgress.total) + '</span>' : '') +
+                (logProgress.account ? '<span class="wbs-auto-progress-account">' + esc(logProgress.account) + '</span>' : '') +
+                (logProgress.label ? '<span class="wbs-auto-progress-label">' + esc(logProgress.label) + '</span>' : '') + '</div>';
+              item.appendChild(bar);
+            }
+            var runStats = runStatsInfo(run);
+            if (runStatsHtml(runStats)) {
+              var statsBox = document.createElement('div'); statsBox.innerHTML = runStatsHtml(runStats);
+              item.appendChild(statsBox.firstElementChild);
+            }
+            if (runFailureReasonsHtml(runStats)) {
+              var resultBox = document.createElement('div'); resultBox.innerHTML = runFailureReasonsHtml(runStats);
+              while (resultBox.firstElementChild) item.appendChild(resultBox.firstElementChild);
+            }
+            if (runConversationIdsHtml(runStats)) {
+              var convBox = document.createElement('div'); convBox.innerHTML = runConversationIdsHtml(runStats);
+              item.appendChild(convBox.firstElementChild);
+            }
             if (run.status === 'failed') {
               var failRun = runFailureInfo(run);
               if (failRun) {
@@ -630,6 +784,15 @@
         mask.__wbsKeyHandler = function (event) { if (event.key === 'Escape') close(); };
         document.addEventListener('keydown', mask.__wbsKeyHandler, true);
         mask.querySelector('.wbs-auto-modal-close').addEventListener('click', close);
+        mask.addEventListener('click', function (event) {
+          var button = event.target && event.target.closest && event.target.closest('[data-auto-copy-conv]');
+          if (!button) return;
+          var text = button.getAttribute('data-auto-copy-conv') || '';
+          var done = function () { toast(wbsTranslateString('会话 ID 已复制', WBS_LANGUAGE), false, root); };
+          var failed = function () { toast(wbsTranslateString('复制失败', WBS_LANGUAGE), true, root); };
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') navigator.clipboard.writeText(text).then(done, failed);
+          else failed();
+        });
         mask.querySelector('#wbs-auto-clear-logs').addEventListener('click', function () {
           api('/api/automations/logs/clear', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ taskId: task.id, preview: true }) })
             .then(function (preview) {
@@ -667,17 +830,21 @@
         mask.addEventListener('click', function (event) { if (event.target === mask) close(); });
         applyI18n(mask);
       }
-      function showEditor(task) {
+      function showEditor(task, options) {
         if (task && task.compatible === false) { toast('任务与当前 ' + WBS_BRAND + ' 不兼容 请升级或使用适配版本', true, root); return; }
         hideEditor();
         var builtin = wbsIsBuiltinAutomation(task);
         var mask = document.createElement('div');
         mask.id = 'wbs-auto-editor-mask';
         mask.className = 'wbs-modal-mask wbs-modal-mask-panel';
-        mask.innerHTML = '<div class="wbs-modal wbs-auto-editor-modal" role="dialog" aria-modal="true" aria-labelledby="wbs-auto-editor-title"><div class="wbs-auto-modal-head"><div class="wbs-modal-title" id="wbs-auto-editor-title">编辑任务</div><button class="wbs-auto-modal-close" type="button" title="关闭" aria-label="关闭"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3 3 13"/></svg></button></div><div class="wbs-auto-editor-body">' + (builtin ? '<div class="wbs-auto-schedule-hint wbs-auto-builtin-notice">内置任务由程序维护 不能直接修改 请复制后修改</div>' : '') + '<label class="wbs-auto-field"><span>任务名称</span><input data-auto-field="name" type="text" maxlength="120"></label><label class="wbs-auto-field"><span>任务说明</span><textarea data-auto-field="description" rows="3" maxlength="500"></textarea></label><label class="wbs-auto-field"><span>适用账号</span><select class="wbs-sess-select" data-auto-field="accountScope" aria-label="适用账号"><option value="current">当前账号</option><option value="global">所有账号</option></select></label><div class="wbs-auto-field"><span>事件触发 可多选</span><div class="wbs-auto-trigger-options" data-auto-field="trigger" role="group" aria-label="触发方式"><label><input type="checkbox" value="pageReady"><span>页面就绪</span></label><label><input type="checkbox" value="pageLoaded"><span>页面加载</span></label><label><input type="checkbox" value="accountSwitched"><span>账号切换后</span></label><label><input type="checkbox" value="clientLoaded"><span>客户端加载</span></label><label><input type="checkbox" value="panelOpened"><span>打开面板</span></label></div><div class="wbs-auto-schedule"><label>定时方式 <select data-auto-field="scheduleType" aria-label="定时方式"><option value="manual">不定时</option><option value="interval">按间隔</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="once">指定时间一次</option></select></label><label data-schedule-for="interval">每 <input type="number" data-auto-field="intervalValue" min="1" max="10080" step="1" aria-label="间隔数值"><select data-auto-field="intervalUnit" aria-label="间隔单位"><option value="1">分钟</option><option value="60">小时</option><option value="1440">天</option></select></label><label data-schedule-for="monthly">日期 <input type="number" data-auto-field="monthDay" min="1" max="31" aria-label="每月日期"></label><label data-schedule-for="daily weekly monthly">时间 <input type="time" data-auto-field="time" aria-label="执行时间"></label><label data-schedule-for="once">日期时间 <input type="datetime-local" data-auto-field="onceAt" aria-label="执行日期和时间"></label><div class="wbs-auto-weekdays" data-schedule-for="weekly"><label><input type="checkbox" data-auto-weekday="1"><span>周一</span></label><label><input type="checkbox" data-auto-weekday="2"><span>周二</span></label><label><input type="checkbox" data-auto-weekday="3"><span>周三</span></label><label><input type="checkbox" data-auto-weekday="4"><span>周四</span></label><label><input type="checkbox" data-auto-weekday="5"><span>周五</span></label><label><input type="checkbox" data-auto-weekday="6"><span>周六</span></label><label><input type="checkbox" data-auto-weekday="0"><span>周日</span></label><button type="button" class="wbs-auto-textbtn" data-auto-workdays>工作日</button></div><div class="wbs-auto-schedule-hint" data-schedule-for="interval daily weekly monthly once">按电脑本地时间执行 错过不补跑 运行中跳过</div><div class="wbs-auto-schedule-hint" data-schedule-for="monthly">当月没有该日期时跳过</div></div></div><label class="wbs-auto-field wbs-auto-steps-field"><span>步骤 JSON</span><textarea data-auto-field="steps" spellcheck="false"></textarea></label></div><div class="wbs-modal-actions wbs-auto-editor-actions"><button class="wbs-modal-btn" type="button" id="wbs-auto-cancel">取消</button>' + (builtin ? '' : '<button class="wbs-modal-btn wbs-modal-ok" type="button" id="wbs-auto-save">保存</button>') + '</div></div>';
+        mask.setAttribute('data-wbs-panel-overlay', '');
+        mask.innerHTML = '<div class="wbs-modal wbs-auto-editor-modal" role="dialog" aria-modal="true" aria-labelledby="wbs-auto-editor-title"><div class="wbs-auto-modal-head"><div class="wbs-modal-title" id="wbs-auto-editor-title">编辑任务</div><button class="wbs-auto-modal-close" type="button" title="关闭" aria-label="关闭"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3 3 13"/></svg></button></div><div class="wbs-auto-editor-body">' + (builtin ? '<div class="wbs-auto-schedule-hint wbs-auto-builtin-notice">内置任务由程序维护 不能直接修改 请复制后修改</div>' : '') + '<label class="wbs-auto-field"><span>任务名称</span><input data-auto-field="name" type="text" maxlength="120"></label><label class="wbs-auto-field"><span>任务说明</span><textarea data-auto-field="description" rows="3" maxlength="500"></textarea></label><label class="wbs-auto-field wbs-auto-host-field"><span>适用账号</span><select class="wbs-sess-select" data-auto-field="accountScope" aria-label="适用账号"><option value="current">当前账号</option><option value="global">所有账号</option></select></label><div class="wbs-auto-field wbs-auto-host-field"><span>事件触发 可多选</span><div class="wbs-auto-trigger-options" data-auto-field="trigger" role="group" aria-label="触发方式"><label><input type="checkbox" value="pageReady"><span>页面就绪</span></label><label><input type="checkbox" value="pageLoaded"><span>页面加载</span></label><label><input type="checkbox" value="accountSwitched"><span>账号切换后</span></label><label><input type="checkbox" value="clientLoaded"><span>客户端加载</span></label><label><input type="checkbox" value="panelOpened"><span>打开面板</span></label></div><div class="wbs-auto-schedule"><label>定时方式 <select data-auto-field="scheduleType" aria-label="定时方式"><option value="manual">不定时</option><option value="interval">按间隔</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="once">指定时间一次</option></select></label><label data-schedule-for="interval">每 <input type="number" data-auto-field="intervalValue" min="1" max="10080" step="1" aria-label="间隔数值"><select data-auto-field="intervalUnit" aria-label="间隔单位"><option value="1">分钟</option><option value="60">小时</option><option value="1440">天</option></select></label><label data-schedule-for="monthly">日期 <input type="number" data-auto-field="monthDay" min="1" max="31" aria-label="每月日期"></label><label data-schedule-for="daily weekly monthly">时间 <input type="time" data-auto-field="time" aria-label="执行时间"></label><label data-schedule-for="once">日期时间 <input type="datetime-local" data-auto-field="onceAt" aria-label="执行日期和时间"></label><div class="wbs-auto-weekdays" data-schedule-for="weekly"><label><input type="checkbox" data-auto-weekday="1"><span>周一</span></label><label><input type="checkbox" data-auto-weekday="2"><span>周二</span></label><label><input type="checkbox" data-auto-weekday="3"><span>周三</span></label><label><input type="checkbox" data-auto-weekday="4"><span>周四</span></label><label><input type="checkbox" data-auto-weekday="5"><span>周五</span></label><label><input type="checkbox" data-auto-weekday="6"><span>周六</span></label><label><input type="checkbox" data-auto-weekday="0"><span>周日</span></label><button type="button" class="wbs-auto-textbtn" data-auto-workdays>工作日</button></div><div class="wbs-auto-schedule-hint" data-schedule-for="interval daily weekly monthly once">按电脑本地时间执行 错过不补跑 运行中跳过</div><div class="wbs-auto-schedule-hint" data-schedule-for="monthly">当月没有该日期时跳过</div></div></div><label class="wbs-auto-field wbs-auto-steps-field"><span>步骤 JSON</span><textarea data-auto-field="steps" spellcheck="false"></textarea></label></div><div class="wbs-modal-actions wbs-auto-editor-actions"><button class="wbs-modal-btn" type="button" id="wbs-auto-cancel">取消</button>' + (builtin ? '' : '<button class="wbs-modal-btn wbs-modal-ok" type="button" id="wbs-auto-save">保存</button>') + '</div></div>';
         (panel || root).appendChild(mask);
         var editor = mask.querySelector('.wbs-auto-editor-modal');
         automationState.editingId = task && task.id || null;
+        if (WDD_STANDALONE) {
+          editor.querySelectorAll('.wbs-auto-host-field').forEach(function (field) { field.hidden = true; });
+        }
         editor.querySelector('[data-auto-field="name"]').value = wbsAutomationText(task, 'name');
         editor.querySelector('[data-auto-field="description"]').value = wbsAutomationText(task, 'description');
         var fallbackScopeUid = typeof state !== 'undefined' && state && state.current ? state.current.uid : '';
@@ -743,13 +910,17 @@
         var existing = automationState.tasks.filter(function (item) { return item.id === automationState.editingId; })[0];
         var task = existing ? JSON.parse(JSON.stringify(existing)) : defaultTask();
         var saveScopeSelect = editor.querySelector('[data-auto-field="accountScope"]');
-        if (saveScopeSelect) {
+        var hostScopeField = saveScopeSelect && saveScopeSelect.closest ? saveScopeSelect.closest('.wbs-auto-host-field') : null;
+        if (saveScopeSelect && !(hostScopeField && hostScopeField.hidden)) {
           var fallbackSaveUid = typeof state !== 'undefined' && state && state.current ? state.current.uid : '';
           var saveScopeUid = wbsAutomationCurrentUid(automationState.accountContext, fallbackSaveUid);
           var saveScopeChoice = saveScopeSelect.value || wbsAutomationScopeChoice(existing, saveScopeUid);
           wbsAutomationApplyScopeChoice(task, saveScopeChoice, saveScopeUid);
         }
-        var selectedTriggers = Array.from(editor.querySelectorAll('[data-auto-field="trigger"] input:checked')).map(function (input) { return input.value; });
+        var checkedTriggers = Array.from(editor.querySelectorAll('[data-auto-field="trigger"] input:checked')).map(function (input) { return input.value; });
+        var selectedTriggers = WDD_STANDALONE && existing && existing.trigger
+          ? (Array.isArray(existing.trigger.types) ? existing.trigger.types : [existing.trigger.type || 'manual'])
+          : checkedTriggers;
         var scheduleType = editor.querySelector('[data-auto-field="scheduleType"]').value;
         var schedule = { type: scheduleType };
         if (scheduleType === 'interval') {
@@ -1057,14 +1228,23 @@
           .finally(function () { e.target.disabled = false; });
       });
       automationPane.querySelector('#wbs-auto-list').addEventListener('click', function (e) {
-        var button = e.target.closest && e.target.closest('button[data-auto-run],button[data-auto-stop],button[data-auto-logs],button[data-auto-edit],button[data-auto-copy],button[data-auto-delete],button[data-auto-review]');
+        var button = e.target.closest && e.target.closest('button[data-auto-run],button[data-auto-stop],button[data-auto-logs],button[data-auto-edit],button[data-auto-copy],button[data-auto-delete],button[data-auto-review],button[data-auto-hy3-upgrade]');
         if (!button || !automationPane.querySelector('#wbs-auto-list').contains(button)) return;
         e.preventDefault();
         e.stopPropagation();
-        var id = button.getAttribute('data-auto-run') || button.getAttribute('data-auto-stop') || button.getAttribute('data-auto-logs') || button.getAttribute('data-auto-edit') || button.getAttribute('data-auto-copy') || button.getAttribute('data-auto-delete') || button.getAttribute('data-auto-review');
+        var id = button.getAttribute('data-auto-run') || button.getAttribute('data-auto-stop') || button.getAttribute('data-auto-logs') || button.getAttribute('data-auto-edit') || button.getAttribute('data-auto-copy') || button.getAttribute('data-auto-delete') || button.getAttribute('data-auto-review') || button.getAttribute('data-auto-hy3-upgrade');
         if (!id) return;
         var task = automationState.tasks.filter(function (item) { return item.id === id; })[0];
-        if (button.hasAttribute('data-auto-review')) startSafetyReview(task);
+        if (button.hasAttribute('data-auto-hy3-upgrade')) {
+          showAutomationConfirm('升级为云端发送', '会改写该任务并先自动备份 由你决定是否继续', function () {
+            if (button.dataset.autoActionPending) return;
+            button.dataset.autoActionPending = '1';
+            api('/api/automations/hy3-upgrade', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: id }) })
+              .then(function () { toast('已升级为云端发送', false, root); return load(); })
+              .catch(function (err) { toast(err.message || '升级失败 请重试', true, root); })
+              .finally(function () { delete button.dataset.autoActionPending; });
+          }, '确认升级', 'wbs-modal-ok');
+        } else if (button.hasAttribute('data-auto-review')) startSafetyReview(task);
         else if (button.hasAttribute('data-auto-stop')) {
           if (button.dataset.autoActionPending) return;
           button.dataset.autoActionPending = '1';

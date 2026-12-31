@@ -1449,3 +1449,102 @@ html[data-wbs-language="en"] .wbs-session-usage-popover .wbs-session-usage-legen
     transition: none !important;
   }
 }
+
+/* 自动化能力边界提示与旧 hy3 保活任务升级入口：沿用面板语义色与 12px 1.5 行高 */
+.wbs-auto-block-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  margin-top: 4px;
+  color: var(--wb-color-text-secondary, #666);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.wbs-auto-block-chip {
+  display: inline-flex;
+  max-width: 100%;
+  padding: 1px 5px;
+  border: 1px solid var(--wb-border-subtle, #e7e7e7);
+  border-radius: 5px;
+  background: var(--wb-bg-tertiary, #f5f5f5);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.wbs-auto-hy3-upgrade {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border: 1px solid var(--wb-accent-blue, #4f86ff);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--wb-accent-blue, #4f86ff) 10%, transparent);
+  color: var(--wb-accent-blue, #4f86ff);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wbs-auto-fix-guide {
+  margin-top: 4px;
+  min-width: 0;
+  color: var(--wb-color-text-secondary, #666);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.wbs-auto-standalone-note {
+  margin-bottom: 8px;
+  color: var(--wb-color-text-secondary, #666);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* 自动化定时运行结果：成功数量与失败账号原因，沿用面板主题变量 */
+.wbs-auto-run-stats {
+  margin-top: 6px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--wb-accent-green, #2e9b5b);
+  font-weight: 650;
+}
+.wbs-auto-run-reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.wbs-auto-run-reasons-title {
+  color: var(--wb-color-text-secondary, #666);
+  font-weight: 650;
+}
+.wbs-auto-run-reason {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--wb-accent-red, #d9534f) 10%, transparent);
+  color: var(--wb-color-text-primary, #1f1f1f);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wbs-auto-run-reason-account {
+  flex: 0 0 auto;
+  font-weight: 650;
+}
+.wbs-auto-run-reason-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wbs-auto-run-conv .wbs-auto-textbtn {
+  margin-top: 4px;
+  align-self: flex-start;
+}

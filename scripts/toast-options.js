@@ -6,6 +6,7 @@ function normalizeToastOptions(input = {}, dismiss = false) {
     if (typeof input.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(input.id)) throw new Error('通知 id 格式无效');
     result.id = input.id;
   }
+  if (dismiss && (input.level != null || input.duration != null)) throw new Error('关闭通知只接受 id');
   if (dismiss && !result.id) throw new Error('关闭通知需要 id');
   if (!dismiss) {
     result.level = input.level == null ? 'info' : input.level;

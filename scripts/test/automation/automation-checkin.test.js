@@ -79,6 +79,7 @@ test('独立应用放行纯 HTTP 内置签到与猫猫旅行 拦截页面操作�
   assert.equal(taskRunsWithoutHostPage({ steps: [{ op: 'account.checkin' }, { op: 'http.requestAsAccount' }] }), true);
   assert.equal(taskRunsWithoutHostPage({ steps: [{ op: 'dom.click' }] }), false);
   assert.equal(taskRunsWithoutHostPage({ steps: [{ op: 'session.send' }] }), false);
-  assert.equal(taskRunsWithoutHostPage({ steps: [{ op: 'notify.toast' }] }), false);
+  assert.equal(taskRunsWithoutHostPage({ steps: [{ op: 'notify.toast' }] }), true);
+  assert.equal(taskRunsWithoutHostPage({ steps: [{ op: 'notify.dismiss', id: 'progress' }] }), true);
   assert.equal(taskRunsWithoutHostPage({ steps: [{ op: 'account.forEach', switch: true, steps: [] }] }), false);
 });

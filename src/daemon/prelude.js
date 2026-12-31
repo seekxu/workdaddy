@@ -99,6 +99,7 @@ const { readClientLaunchSettings, setClientLaunchSettings, getClientLaunchArgs }
 const { getWorkBuddyLaunchEnv } = require('./workbuddy-launch-env.js');
 const { requestClientTempCleanup, runPendingClientTempCleanup } = require('./client-temp.js');
 const { createStorageUsageService } = require('./storage-usage.js');
+const { recordCloudSession, listCloudSessions, deleteCloudSession } = require('./cloud-session-ledger.js');
 const PROBE_CLIENT_RUNNING = process.argv.includes('--probe-client-running');
 const daemonExitIntent = require('./daemon-exit.js');
 const {
@@ -252,7 +253,7 @@ const {
   setTokenRefreshSettings,
   tokenRefreshAdvanceMs,
 } = require('./token-refresh-settings.js');
-const { fetchGrowthTodayActive, activateGrowthAccount, fetchGrowthStreak, claimGrowthStreakReward, createGrowthStreakCache } = require('./growth-active.js');
+const { fetchGrowthTodayActive, activateGrowthAccount, deleteCloudConversation: deleteGrowthCloudConversation, fetchGrowthStreak, claimGrowthStreakReward, createGrowthStreakCache } = require('./growth-active.js');
 const {
   createDailyProgressCache,
   fetchDailyProgress,
@@ -284,6 +285,7 @@ const { writeSessionTransfer, writeLegacySessionTransfer, readSessionTransfer, r
 const { forkedTitle, planForkAtMessage } = require('./session-fork.js');
 const { pipeline: transferPipeline } = require('node:stream/promises');
 const { replaceFileWithRetry, WINDOWS_TRANSIENT_CODES } = require('./atomic-file-write.js');
+const { normalizeToastOptions } = require('./toast-options.js');
 const { parseUiPortState, profileUiPortCandidates } = require('./ui-port.js');
 const { renderStandaloneApp, HOST_DARK_COLORS, HOST_LIGHT_COLORS } = require('./standalone-app.js');
 const {
@@ -310,6 +312,9 @@ const {
   createScheduleTicker,
   taskNeedsPanelClosed,
   taskRunsWithoutHostPage,
+  blockingOpsForStandalone,
+  migrateHy3TasksForStandalone,
+  isStandaloneHy3KeepAliveTask,
   stepsContainCheckin,
   setCheckinAutomationEnabled,
   taskIsPassiveCleanup,
@@ -322,6 +327,7 @@ const {
   removeUnlistedBuiltinTasks,
   reAdmitBuiltinTask,
 } = require('./automation.js');
+const { pickRoutineModel, DEFAULT_ROUTINE_MODEL } = require('./automation-model.js');
 const {
   ACCOUNT_SCOPE_KEY: AUTOMATION_ACCOUNT_SCOPE_KEY,
   readAccountAutomations,

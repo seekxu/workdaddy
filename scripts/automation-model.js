@@ -133,4 +133,83 @@ function restoreNewTaskModelPreference(selection) {
   } catch (_) { return { restored: false }; }
 }
 
-module.exports = { normalizeAutomationModelId, selectAutomationModel, verifyAutomationModel, restoreNewTaskModelPreference };
+// 例行发送的兜底模型：官方模型目录读取失败或没有可用倍率时才使用。
+const DEFAULT_ROUTINE_MODEL = 'deepseek-v4.1-flash';
+
+function routineModelKey(value) {
+  return String(value == null ? '' : value).trim().toLowerCase();
+}
+
+function routineFreeQuotaExhausted(record, now) {
+  if (!record || typeof record !== 'object') return false;
+  const resetAt = Number(record.resetAt) || 0;
+  // 已过解封时间的限流记录不再代表当前额度耗尽。
+  if (resetAt > 0 && resetAt <= now) return false;
+  const status = String(record.status || '').trim().toLowerCase();
+  if (status === 'exhausted' || status === 'creditusing' || status === 'pending_auth') return true;
+  const remain = Number(record.remainPercent);
+  return Number.isFinite(remain) && remain <= 0;
+}
+
+/**
+ * 按官方模型目录选出发送模型：
+ * 1. 有免费额度行时优先用免费行；官方进度显示已耗尽且未到解封时间时跳过；
+ * 2. 没有可用免费额度时，在带数值积分倍率的模型里选倍率最低的（优先非免费行）；
+ * 3. 目录缺失或没有可用模型时退回默认模型。
+ * catalog 与 progress 均来自 daemon 的官方模型目录/进度接口，这里只做纯选择。
+ */
+function pickRoutineModel(catalog, options = {}) {
+  const lines = Array.isArray(catalog && catalog.lines) ? catalog.lines : [];
+  const models = Array.isArray(catalog && catalog.models) ? catalog.models : [];
+  const progress = Array.isArray(options.progress) ? options.progress : [];
+  const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+  const freeLines = [];
+  for (const line of lines) {
+    const freeId = String(line && line.freeId || '').trim();
+    if (!freeId) continue;
+    const key = routineModelKey(freeId);
+    if (freeLines.some((item) => item.key === key)) continue;
+    freeLines.push({ line, freeId, key });
+  }
+  for (const item of freeLines) {
+    const record = progress.find((entry) => entry && Array.isArray(entry.models) &&
+      entry.models.some((name) => routineModelKey(name) === item.key));
+    if (record && routineFreeQuotaExhausted(record, now)) continue;
+    const model = models.find((entry) => entry && routineModelKey(entry.id) === item.key);
+    const name = String(item.line.displayName || (model && model.name) || item.freeId).trim() || item.freeId;
+    return { id: item.freeId, name, source: 'free' };
+  }
+  const freeKeys = new Set(freeLines.map((item) => item.key));
+  const rated = [];
+  for (const model of models) {
+    const id = String(model && model.id || '').trim();
+    if (!id) continue;
+    const raw = model.creditRate;
+    if (raw === null || raw === undefined || raw === '') continue;
+    const rate = Number(raw);
+    if (!Number.isFinite(rate) || rate < 0) continue;
+    rated.push({
+      id,
+      name: String(model.name || id).trim() || id,
+      creditRate: rate,
+      freeRow: freeKeys.has(routineModelKey(id)),
+    });
+  }
+  const paid = rated.filter((item) => !item.freeRow);
+  const pool = paid.length ? paid : rated;
+  if (pool.length) {
+    pool.sort((a, b) => a.creditRate - b.creditRate || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    const chosen = pool[0];
+    return { id: chosen.id, name: chosen.name, creditRate: chosen.creditRate, source: 'lowest' };
+  }
+  return { id: DEFAULT_ROUTINE_MODEL, name: DEFAULT_ROUTINE_MODEL, source: 'fallback' };
+}
+
+module.exports = {
+  normalizeAutomationModelId,
+  selectAutomationModel,
+  verifyAutomationModel,
+  restoreNewTaskModelPreference,
+  DEFAULT_ROUTINE_MODEL,
+  pickRoutineModel,
+};

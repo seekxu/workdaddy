@@ -10,11 +10,6 @@ const { stageForOperation, tagFailureStage } = require('./automation-failure.js'
 const { PROFILES, currentAppName } = require('./profiles.js');
 const { replaceFileWithRetry } = require('./atomic-file-write.js');
 
-// 产品显示名的唯一来源是 profiles.js 的 PROFILES[id].appName（WorkDaddy / WorkDaddy AI /
-// CodeDaddy CN / CodeDaddy）。协议标题、Agent 桥接说明与错误提示一律经这里解析，四个
-// 同源产品里 CodeDaddy 用户才不会看到 WorkDaddy。解析优先级：显式 profileId →
-// WBSWITCH_PROFILE → workbuddy-cn（未知 profile 回退到缺省产品）。
-
 // 宿主官方名（WorkBuddy / WorkBuddy AI / WorkBuddy Code CN / WorkBuddy Code，
 // 后两个是原 CodeBuddy CN / CodeBuddy 升级后的官方名称）只有一份事实源：
 // PROFILES[id].name。文案里让用户去操作宿主客户端时用它，产品自称仍用 appName，
@@ -183,6 +178,7 @@ for (const [id, zh, en, example, descriptionZh, descriptionEn] of [
   ['session.create', '新建会话并发送', 'Create and send', {op:'session.create',message:'你好',model:'deepseek-v4.1-flash',cwd:'/Users/me/project',saveAs:'receipt'}, '保存现有新建页草稿后发送第一条消息 V2 可选 model 精确模型 ID 发送后恢复原新建任务模型偏好 V2 可选 cwd 绝对路径 或 workspace 工作区名 指定新会话的工作目录 不指定则落在 ' + currentClientName() + ' 默认目录 ~/WorkBuddy/<时间戳> 发送前通过新建任务页底部的分组选择器绑定并校验 选择器缺失时回退旧版侧栏分组入口 仍不可用才降级放行 会话落库后用 sessions 表的 cwd 复核 不一致或复核超时都报错 无法确定目标目录时回执标记 workspaceVerified:false 返回绑定账号 会话和请求的回执', 'Preserve a New Task draft and send the first message. V2 accepts an optional model ID and restores the New Task model preference after sending. V2 also accepts an optional cwd (absolute path) or workspace (workspace display name) to bind the new conversation to that working directory; without it the conversation lands in the ' + currentClientName() + ' default directory (~/WorkBuddy/<timestamp>). Binding goes through the workspace picker on the New Task page and is verified before sending; on legacy hosts without the picker it falls back to the sidebar group entry, and only then proceeds to post-send verification in the sessions table, which fails on mismatch or timeout and marks workspaceVerified:false when the target cwd cannot be determined. Returns an account/conversation/request receipt.'],
   ['session.send', '向指定可见会话发送', 'Send to visible session', {op:'session.send',conversationId:'{{vars.receipt.conversationId}}',message:'继续',model:'deepseek-v4.1-flash',saveAs:'receipt'}, '仅发送到已挂载且选中的指定会话 V2 可选 model 精确模型 ID 切换后会话保留该模型 草稿非空时拒绝 未确认发送不会自动重发', 'Send only to a selected mounted conversation. V2 accepts an optional model ID, which remains selected in the conversation. Reject occupied drafts and never automatically resend unconfirmed sends.'],
   ['session.wait', '等待指定回复完成', 'Wait for bound reply', {op:'session.wait',receipt:'{{vars.receipt}}',timeoutMs:180000}, '按回执绑定账号 会话和请求等待完成 失败 取消或身份变化时退出', 'Wait by account/conversation/request receipt; fail on errors, cancellation or identity changes.'],
+  ['session.cloudCreate', '云端新建会话并发送', 'Create and send in cloud', {op:'session.cloudCreate',message:'1+1=',saveAs:'receipt'}, '使用当前循环账号的备份凭据在云端新建会话并发送一条消息 不切换当前账号 不依赖宿主页面 V2 可选 model 省略或 auto 时自动检测官方模型列表 优先使用有免费额度的模型 没有免费额度时使用积分倍率最低的模型 可选 timeoutMs 1000–300000 默认 90000 返回账号 会话 模型与完成状态', 'Create a cloud conversation and send one message using the current loop account backup credential without switching accounts or needing the host page. V2 accepts an optional model; when omitted or auto, checks the official model catalog and uses a model with free quota when available, otherwise the model with the lowest credit multiplier. Optional timeoutMs 1000–300000, default 90000. Returns account, conversation, model and stop status.'],
   ['state.checkpoint', '保存检查点', 'Save checkpoint', {op:'state.checkpoint',key:'progress',value:{done:'{{vars.done}}'}}, '显式保存进度 使用 state.get 恢复 不会自动重放发送或其他副作用', 'Explicitly save progress; restore with state.get. Never automatically replay sends or other side effects.'],
 ]) CAPABILITIES.push({id,zh,en,example,descriptionZh,descriptionEn});
 for (const item of CAPABILITIES) {
@@ -458,24 +454,114 @@ function taskNeedsPanelClosed(task) {
 // 纯 HTTP / 本地状态任务可以照常运行（内置静默签到、派猫猫旅行属此类）。
 const STANDALONE_SAFE_OPS = new Set([
   'account.checkin', 'account.forEach', 'account.getCurrent', 'account.getPrimary', 'account.list', 'account.status',
-  'http.request', 'http.requestAsAccount', 'log.write', 'state.checkpoint', 'state.get', 'state.set',
+  'http.request', 'http.requestAsAccount', 'log.write', 'notify.dismiss', 'notify.toast',
+  'session.cloudCreate', 'state.checkpoint', 'state.get', 'state.set',
   'time.now', 'value.number', 'value.uuid', 'vars.set',
   'logic.assert', 'logic.break', 'logic.catch', 'logic.delay', 'logic.forEach', 'logic.if',
   'logic.repeat', 'logic.retry', 'logic.sequence', 'logic.switch', 'logic.waitUntil',
 ]);
-function taskRunsWithoutHostPage(task) {
-  if (!task || typeof task !== 'object') return false;
+/** 独立模式下阻断任务运行的能力列表 去重并按字典序排序 遍历 steps onSuccess onFailure 及其所有嵌套步骤 */
+function blockingOpsForStandalone(task) {
+  const blocked = new Set();
   const walk = (value) => {
-    if (Array.isArray(value)) return value.every(walk);
-    if (!value || typeof value !== 'object') return true;
+    if (Array.isArray(value)) { value.forEach(walk); return; }
+    if (!value || typeof value !== 'object') return;
     const op = value.op;
     if (op) {
-      if (!STANDALONE_SAFE_OPS.has(op)) return false;
-      if (op === 'account.forEach' && (value.switch === true || value.switchAccounts === true)) return false;
+      if (op === 'account.forEach' && (value.switch === true || value.switchAccounts === true)) {
+        blocked.add('account.forEach.switch');
+      } else if (!STANDALONE_SAFE_OPS.has(op)) {
+        blocked.add(op);
+      }
     }
-    return Object.values(value).every(walk);
+    Object.values(value).forEach(walk);
   };
-  return walk([task.steps, task.onSuccess, task.onFailure]);
+  if (task && typeof task === 'object') walk([task.steps, task.onSuccess, task.onFailure]);
+  return [...blocked].sort();
+}
+function taskRunsWithoutHostPage(task) {
+  if (!task || typeof task !== 'object') return false;
+  return blockingOpsForStandalone(task).length === 0;
+}
+
+const STANDALONE_HY3_KEEPALIVE_MESSAGE = /^\s*1\s*\+\s*1\s*=?\s*$/;
+function isStandaloneHy3KeepAliveCreate(step) {
+  return step && typeof step === 'object' && !Array.isArray(step)
+    && step.op === 'session.create'
+    && typeof step.message === 'string' && STANDALONE_HY3_KEEPALIVE_MESSAGE.test(step.message)
+    && typeof step.model === 'string' && step.model.trim().toLowerCase() === 'hy3'
+    && !Object.hasOwn(step, 'cwd') && !Object.hasOwn(step, 'workspace');
+}
+function findStandaloneHy3SendPair(value, switchLoop = null) {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const step = value[i];
+      if (!step || typeof step !== 'object' || Array.isArray(step)) continue;
+      const nextLoop = step.op === 'account.forEach' && (step.switch === true || step.switchAccounts === true) ? step : switchLoop;
+      if (switchLoop && isStandaloneHy3KeepAliveCreate(step)) {
+        const wait = value[i + 1];
+        if (wait && typeof wait === 'object' && !Array.isArray(wait) && wait.op === 'session.wait' && !Object.hasOwn(wait, 'saveAs')) {
+          return { steps: value, index: i, create: step, wait, loop: switchLoop };
+        }
+      }
+      for (const child of Object.values(step)) {
+        const found = findStandaloneHy3SendPair(child, nextLoop);
+        if (found) return found;
+      }
+    }
+  } else if (value && typeof value === 'object') {
+    return findStandaloneHy3SendPair([value], switchLoop);
+  }
+  return null;
+}
+function stepTreeHasCloudCreate(value) {
+  if (Array.isArray(value)) return value.some(stepTreeHasCloudCreate);
+  if (!value || typeof value !== 'object') return false;
+  return value.op === 'session.cloudCreate' || Object.values(value).some(stepTreeHasCloudCreate);
+}
+function buildStandaloneCloudCreateStep(create, wait) {
+  const rawTimeout = Number(wait && wait.timeoutMs != null ? wait.timeoutMs : create.timeoutMs);
+  const timeoutMs = Number.isInteger(rawTimeout) && rawTimeout >= 1000 && rawTimeout <= 300000 ? rawTimeout : 90000;
+  // 升级为云端发送后统一用 auto：按官方模型目录优先免费额度，不再锁死 hy3。
+  const step = { op: 'session.cloudCreate', message: create.message, model: 'auto', timeoutMs };
+  if (create.saveAs) step.saveAs = create.saveAs;
+  return step;
+}
+function applyStandaloneCloudMigration(candidate, pair) {
+  pair.steps.splice(pair.index, 2, buildStandaloneCloudCreateStep(pair.create, pair.wait));
+  delete pair.loop.switchAccounts;
+  pair.loop.switch = false;
+}
+/** 判定任务是否严格匹配可升级为云端发送的 hy3 保活签名 已是云端发送或含其它阻断能力时返回 false */
+function isStandaloneHy3KeepAliveTask(task) {
+  if (!task || typeof task !== 'object' || Array.isArray(task)) return false;
+  if (stepTreeHasCloudCreate([task.steps, task.onSuccess, task.onFailure])) return false;
+  if (!findStandaloneHy3SendPair(task.steps)) return false;
+  const copy = JSON.parse(JSON.stringify(task));
+  const pair = findStandaloneHy3SendPair(copy.steps);
+  if (!pair) return false;
+  applyStandaloneCloudMigration(copy, pair);
+  return blockingOpsForStandalone(copy).length === 0;
+}
+/**
+ * 保守迁移用户自建 hy3 保活任务为云端发送 纯函数 不写磁盘 不改入参
+ * 仅严格匹配 account.forEach 切换循环内的 session.create 1+1= hy3 与紧邻的 session.wait 才迁移
+ * 入参可为任务数组或单个任务对象 返回的 tasks 与入参形态一致 migrated 为被迁移任务 id 列表
+ */
+function migrateHy3TasksForStandalone(tasks) {
+  const single = !Array.isArray(tasks);
+  const list = single ? (tasks && typeof tasks === 'object' ? [tasks] : []) : tasks;
+  const output = [];
+  const migrated = [];
+  for (const task of list) {
+    const copy = task && typeof task === 'object' ? JSON.parse(JSON.stringify(task)) : task;
+    if (isStandaloneHy3KeepAliveTask(copy)) {
+      applyStandaloneCloudMigration(copy, findStandaloneHy3SendPair(copy.steps));
+      migrated.push(copy.id);
+    }
+    output.push(copy);
+  }
+  return { tasks: single ? output[0] : output, migrated };
 }
 
 function builtinContentHash(task) {
@@ -494,7 +580,7 @@ function builtinContentHash(task) {
 }
 
 // 内置模板分发名单按能力项计算，不按产品 id 硬编码：
-// - 成长模板（派猫猫旅行、连续登录奖励）跟随 growthDaily
+// - 成长模板（派猫猫旅行、连续登录奖励、逐账号例行发送）跟随 growthDaily
 // - 每日签到模板只跟随 checkin，不能绑在 growthDaily 或 builtinAutomations 上
 function builtinAutomationPresetFiles(profile) {
   const caps = profile && profile.capabilities ? profile.capabilities : {};
@@ -502,6 +588,7 @@ function builtinAutomationPresetFiles(profile) {
   if (caps.growthDaily === true) files.push('buddy-travel.json');
   if (caps.accounts !== false && caps.checkin === true) files.push('daily-account-checkin.json');
   if (caps.growthDaily === true) files.push('daily-growth-streak-claim.json');
+  if (caps.accounts !== false && caps.growthDaily === true) files.push('keep-accounts-active-hy3-skip-active-today.json');
   return files;
 }
 
@@ -529,6 +616,8 @@ function installBuiltinTask(dataDir, file, profile) {
   const tasks = readAutomations(dataDir);
   const index = tasks.findIndex((item) => item && item.id === task.id);
   const revision = Number.isInteger(task.revision) && task.revision > 0 ? task.revision : 0;
+  const knownHistoricalHashes = Array.isArray(task.upgradeFromContentHashes) ? task.upgradeFromContentHashes : [];
+  const installedHash = index >= 0 ? builtinContentHash(tasks[index]) : '';
   const writeMarker = (value) => atomicWriteText(markerFile, JSON.stringify({ ...markers, [task.id]: value }) + '\n');
   const managedMarker = () => ({ managed: true, revision: revision || 1, contentHash: builtinContentHash(task) });
 
@@ -539,21 +628,24 @@ function installBuiltinTask(dataDir, file, profile) {
     return { status: 'installed', revision: revision || 1 };
   }
 
-  // An existing unmarked ID may be user-owned. Adopt it without ever making it
-  // eligible for a later automatic replacement.
+  // An existing unmarked ID may be user-owned. Only an exact copy of a known
+  // historical preset (imported from the public task repository or shipped by
+  // an older release) or a preset that explicitly opts into adopting its
+  // legacy public copies (adoptUnmarked) is upgraded; anything else is marked
+  // managed:false so a later automatic replacement can never overwrite it.
   if (!previous) {
-    writeMarker({ managed: false });
-    return { status: 'skipped', revision };
+    if (task.adoptUnmarked !== true && !knownHistoricalHashes.includes(installedHash)) {
+      writeMarker({ managed: false });
+      return { status: 'skipped', revision };
+    }
   }
   if (!revision || previous && typeof previous === 'object' && previous.managed === false) return { status: 'skipped', revision };
 
-  const previousRevision = previous === true ? 1 : Number(previous.revision) || 1;
+  const previousRevision = previous === true ? 1 : previous ? Number(previous.revision) || 1 : 0;
   if (revision <= previousRevision) return { status: 'skipped', revision };
-  const installedHash = builtinContentHash(tasks[index]);
-  const knownHistoricalHashes = Array.isArray(task.upgradeFromContentHashes) ? task.upgradeFromContentHashes : [];
   const expectedHash = previous && typeof previous === 'object' ? String(previous.contentHash || '') : '';
   // 旧版本 marker 只是 true，没有内容哈希；这类任务同样是程序安装的，允许升级。
-  const unchanged = previous === true || (expectedHash ? installedHash === expectedHash : knownHistoricalHashes.includes(installedHash));
+  const unchanged = !previous || previous === true || (expectedHash ? installedHash === expectedHash : knownHistoricalHashes.includes(installedHash));
   if (!unchanged) {
     writeMarker({ managed: false });
     return { status: 'skipped', revision };
@@ -689,6 +781,16 @@ function validateSteps(steps, depth = 0, schemaVersion = 1, profileId) {
       if (schemaVersion < 2) throw new Error('指定会话模型需要自动化协议 V2');
       normalizeAutomationModelId(step.model);
     }
+    if (op === 'session.cloudCreate') {
+      if (schemaVersion < 2) throw new Error('云端会话需要自动化协议 V2');
+      if (Object.hasOwn(step, 'cwd') || Object.hasOwn(step, 'workspace')) throw new Error('云端会话发送不支持指定工作目录或工作区');
+      if (typeof step.message !== 'string' || !step.message.trim() || step.message.length > 2000) throw new Error('云端会话消息必须是 1–2000 字符的文本');
+      if (Object.hasOwn(step, 'model')) {
+        const model = typeof step.model === 'string' ? step.model.trim() : '';
+        if (model && model.toLowerCase() !== 'auto') normalizeAutomationModelId(step.model);
+      }
+      if (step.timeoutMs != null && (!Number.isInteger(step.timeoutMs) || step.timeoutMs < 1000 || step.timeoutMs > 300000)) throw new Error('云端会话超时必须是 1000–300000 毫秒的整数');
+    }
     if (op === 'session.create' && (Object.hasOwn(step, 'cwd') || Object.hasOwn(step, 'workspace'))) {
       // 没有工作区分组选择器的宿主（CodeDaddy）只能落到默认目录：校验阶段就拒绝，
       // 不能等到运行期 ensureCodeBuddyNewTask 才报错，否则 dry-run 会误报可用。
@@ -703,8 +805,8 @@ function validateSteps(steps, depth = 0, schemaVersion = 1, profileId) {
       }
     }
     if (['logic.sequence', 'logic.repeat', 'logic.retry', 'logic.catch', 'logic.forEach', 'logic.waitUntil', 'account.forEach'].includes(op)) validateSteps(step.steps || [], depth + 1, schemaVersion, profileId);
-    if (op === 'logic.retry' && /\"op\"\s*:\s*\"session\.(create|send|sendCurrent)\"/.test(JSON.stringify(step.steps || []))) throw new Error('会话发送不能放入 retry 避免重复发送');
-    if (op === 'logic.waitUntil' && /\"op\"\s*:\s*\"session\.(create|send|sendCurrent)\"/.test(JSON.stringify(step.steps || []))) throw new Error('会话发送不能放入 waitUntil 避免重复发送');
+    if (op === 'logic.retry' && /\"op\"\s*:\s*\"session\.(create|send|sendCurrent|cloudCreate)\"/.test(JSON.stringify(step.steps || []))) throw new Error('会话发送不能放入 retry 避免重复发送');
+    if (op === 'logic.waitUntil' && /\"op\"\s*:\s*\"session\.(create|send|sendCurrent|cloudCreate)\"/.test(JSON.stringify(step.steps || []))) throw new Error('会话发送不能放入 waitUntil 避免重复发送');
     if (op === 'logic.catch') validateSteps(step.onError || [], depth + 1, schemaVersion, profileId);
     if (op === 'logic.if') { validateSteps(step.then || [], depth + 1, schemaVersion, profileId); validateSteps(step.else || [], depth + 1, schemaVersion, profileId); }
     if (op === 'logic.switch') {
@@ -1112,6 +1214,24 @@ function locatorExpression(locator) {
   return `document.querySelector(${q})`;
 }
 
+// 运行进度文案：给普通用户看「现在在做什么」，不暴露技术步骤名与日志细节。
+const STEP_PROGRESS_LABELS = {
+  'account.status': '正在查询账号状态',
+  'account.checkin': '正在签到',
+  'session.cloudCreate': '正在云端发送消息',
+  'session.create': '正在新建会话发送',
+  'session.send': '正在发送消息',
+  'session.sendCurrent': '正在发送消息',
+  'session.wait': '正在等待回复',
+  'session.waitReply': '正在等待回复',
+  'http.request': '正在请求官方接口',
+  'http.requestAsAccount': '正在请求官方接口',
+  'dom.click': '正在操作页面',
+  'dom.type': '正在输入内容',
+  'dom.find': '正在查找页面元素',
+  'dom.readText': '正在读取页面内容',
+};
+
 async function executeTask(taskInput, options = {}) {
   const task = validateTask(taskInput, options.profileId);
   if (!isTaskCompatible(task)) throw new Error('任务与当前 ' + currentAppName(options.profileId) + ' 不兼容 请升级或使用适配版本');
@@ -1132,6 +1252,15 @@ async function executeTask(taskInput, options = {}) {
   const getState = options.getState || (async () => undefined);
   const setState = options.setState || (async () => {});
   const log = typeof options.log === 'function' ? options.log : () => {};
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+  let progressState = { current: 0, total: 0, account: '', label: '' };
+  const emitProgress = (patch) => {
+    if (!onProgress) return;
+    progressState = { ...progressState, ...patch };
+    try { onProgress({ ...progressState }); } catch (_) {}
+  };
+  const progressAccountName = (account) => String(account && (account.nickname || account.uid) || '').trim();
+  emitProgress({ label: '正在准备执行' });
   const isCancelled = typeof options.isCancelled === 'function' ? options.isCancelled : () => false;
   const assertActive = () => { if (isCancelled()) throw new Error('任务已停止'); };
   const wait = async ms => { let remaining = ms; do { assertActive(); const chunk = Math.min(100, Math.max(0,remaining)); await new Promise(r => setTimeout(r,chunk)); remaining -= chunk; } while(remaining>0); assertActive(); };
@@ -1146,6 +1275,7 @@ async function executeTask(taskInput, options = {}) {
       const serial = ++stepSerial;
       const op = String(step && step.op || '');
       log('step:start:' + serial + ':' + op);
+      if (STEP_PROGRESS_LABELS[op]) emitProgress({ label: STEP_PROGRESS_LABELS[op] });
       try {
         last = await runStep(step);
         if (step.saveAs) ctx.vars[String(step.saveAs)] = last;
@@ -1259,11 +1389,19 @@ async function executeTask(taskInput, options = {}) {
       let failure = null;
       const previousAccount = ctx.account, previousVar = ctx.vars.account;
       loopDepth++;
+      let progressIndex = 0;
       try {
         for (const account of wanted) {
           assertActive();
+          progressIndex += 1;
           ctx.account = account;
           ctx.vars.account = account;
+          emitProgress({
+            current: progressIndex,
+            total: wanted.length,
+            account: progressAccountName(account),
+            label: '正在检查账号',
+          });
           if (step.prepare) await runSteps(step.prepare);
           if (step.condition && !compare(resolveValue(step.condition.left, ctx), step.condition.operator || 'truthy', resolveValue(step.condition.right, ctx))) {
             log('account:skip:' + account.uid);
@@ -1328,6 +1466,15 @@ async function executeTask(taskInput, options = {}) {
       const receipt = await options.sessionAction(op, detail); ctx.vars.session = receipt; return receipt;
     }
     if (op === 'session.wait') { if (typeof options.sessionAction !== 'function') throw new Error('会话能力不可用'); return options.sessionAction(op, {...resolveValue(step,ctx),receipt:resolveValue(step.receipt,ctx)||ctx.vars.session}); }
+    if (op === 'session.cloudCreate') {
+      if (typeof options.sessionCloudCreate !== 'function') throw new Error('云端会话能力不可用');
+      const account = ctx.account || (typeof options.currentAccount === 'function' ? await options.currentAccount() : null);
+      if (!account || !account.uid) throw new Error('没有可用账号');
+      const detail = resolveValue(step, ctx);
+      const receipt = await options.sessionCloudCreate(account, detail);
+      ctx.vars.session = receipt;
+      return receipt;
+    }
     if (op === 'session.sendCurrent') {
       if (typeof options.sessionSendCurrent !== 'function') throw new Error('当前会话发送能力不可用');
       return options.sessionSendCurrent(interpolate(step.message || '', ctx));
@@ -1412,7 +1559,10 @@ module.exports = {
   createScheduleTicker,
   validateSchedule,
   taskNeedsPanelClosed,
+  blockingOpsForStandalone,
   taskRunsWithoutHostPage,
+  isStandaloneHy3KeepAliveTask,
+  migrateHy3TasksForStandalone,
   stepsContainCheckin,
   setCheckinAutomationEnabled,
   taskIsPassiveCleanup,

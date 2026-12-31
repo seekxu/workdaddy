@@ -1122,9 +1122,47 @@ function noteAutomationContextSkip(state) {
     : state.degraded ? '登录文件凭据未解密' : '未读取到当前账号';
   log(`[automation] 账号上下文未知 ${reason} ${scheduled} 个账号范围任务将按各自账号临时切号执行 ${blocked} 个缺少可用账号备份本次不调度`);
 }
+// 仅用户主动点击「升级为云端发送」时才调用：保守迁移严格匹配 hy3 保活签名的旧任务，
+// 迁移前做字节级完整备份，失败保留原任务；不写任何幂等标记，绝不在启动/读取/调度/保存路径自动执行。
+function migrateStandaloneHy3Tasks(dataDir = DATA_DIR, options = {}) {
+  if (!STANDALONE_WINDOW && !options.forceStandalone) return { ok: true, skipped: true, migrated: [] };
+  const storeFile = path.join(dataDir, 'automations.json');
+  let original = '';
+  try { original = fs.readFileSync(storeFile, 'utf8'); }
+  catch (error) {
+    if (error && error.code !== 'ENOENT') throw error;
+    return { ok: true, skipped: true, migrated: [] };
+  }
+  const tasks = readAutomations(dataDir);
+  let nextTasks;
+  let migrated;
+  if (options.id) {
+    const index = tasks.findIndex((task) => task.id === options.id && isStandaloneHy3KeepAliveTask(task));
+    if (index < 0) return { ok: true, skipped: true, migrated: [] };
+    const single = migrateHy3TasksForStandalone(tasks[index]);
+    nextTasks = tasks.slice();
+    nextTasks[index] = single.tasks;
+    migrated = single.migrated;
+  } else {
+    const result = migrateHy3TasksForStandalone(tasks);
+    nextTasks = result.tasks;
+    migrated = result.migrated;
+  }
+  if (!Array.isArray(migrated) || !migrated.length) return { ok: true, skipped: true, migrated: [] };
+  const backup = path.join(dataDir, 'automations.hy3-migration-' + Date.now().toString(36) + '.bak');
+  fs.writeFileSync(backup, original, { mode: 0o600 });
+  try {
+    writeAutomations(dataDir, nextTasks);
+    log(`[automation] 独立应用手动升级 hy3 保活任务 ${migrated.length} 个 备份 ${path.basename(backup)}`);
+    return { ok: true, skipped: false, migrated, backup };
+  } catch (error) {
+    try { fs.writeFileSync(storeFile, original, { mode: 0o600 }); } catch (_) {}
+    throw error;
+  }
+}
 function runAutomationSchedules() {
   if (automationScheduleTimer) { clearTimeout(automationScheduleTimer); automationScheduleTimer = null; }
-  // 独立应用只调度不依赖宿主页面的任务 需要页面操作的定时任务不再触发 避免生成失败记录。
+  // 独立应用对阻断任务按触发槽位生成 skipped 记录，可见能力边界而不计入失败统计。
   try {
     const now = Date.now();
     const currentUid = String((currentAccount() || {}).uid || '').trim();
@@ -1141,7 +1179,6 @@ function runAutomationSchedules() {
         return !scope || !scope.length || !!selectScheduledTaskAccount(task, '', accounts).uid;
       });
     }
-    if (STANDALONE_WINDOW) tasks = tasks.filter(taskRunsWithoutHostPage);
     noteAutomationContextSkip(automationSchedulingState());
     tickAutomationSchedules(tasks, (task, event) => {
       // 独立应用的纯 HTTP 任务使用账号备份凭据直接运行 无需临时切号或宿主页面。

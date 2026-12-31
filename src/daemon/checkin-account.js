@@ -195,7 +195,8 @@ async function withAccountAuthRetry(uid, token, run) {
     clearTokenRejected(uid);
     return value;
   } catch (error) {
-    if (!error || !error.expired) throw error;
+    // noReplay 表示消息已经发出，只允许续期凭证，绝不整包重跑导致重复发送。
+    if (!error || !error.expired || error.noReplay) throw error;
     const report = await refreshRejectedAccountTokenReport(uid);
     // 只有真实失败/已持久吊销才标内存拒绝；切号中/静默期/并发锁等瞬态跳过不能把账号显示成吊销。
     if (report.rejected === true) markTokenRejected(uid);
@@ -234,6 +235,14 @@ const dailyProgressCache = createDailyProgressCache(async (uid) => {
   }));
 });
 const automationRuns = new Map();
+// 自动化通知先入队再由面板 /api/notify/poll 拉取，经 inject.js receiveToast 展示在面板内。
+// 不调用原生系统托盘气泡；队列只保留通知内容，不写 run.logs，避免插值后的凭据或 token 泄漏到日志。
+const pendingToastEvents = [];
+let pendingToastSeq = 0;
+function pushToastEvent(event) {
+  pendingToastEvents.push(Object.assign({ seq: ++pendingToastSeq }, event));
+  if (pendingToastEvents.length > 200) pendingToastEvents.splice(0, pendingToastEvents.length - 200);
+}
 const automationStateFile = () => path.join(DATA_DIR, 'automation-state.json');
 function readAutomationState() {
   try { const value = JSON.parse(fs.readFileSync(automationStateFile(), 'utf8')); return value && typeof value === 'object' ? value : {}; } catch (_) { return {}; }
@@ -250,25 +259,288 @@ async function automationHttpRequest(request, account) {
   if (request.query && typeof request.query === 'object') Object.keys(request.query).forEach((key) => url.searchParams.set(key, String(request.query[key])));
   const headers = {};
   if (request.headers && typeof request.headers === 'object') Object.keys(request.headers).slice(0, 40).forEach((key) => { if (!/^(authorization|cookie|proxy-authorization)$/i.test(key)) headers[key] = String(request.headers[key]).slice(0, 2000); });
-  if (account && account.uid) {
-    const raw = wdCompatDecryptAuthJson(JSON.parse(fs.readFileSync(accountBackupFile(account.uid), 'utf8'))); const auth = raw && raw.auth && typeof raw.auth === 'object' ? raw.auth : {}; // [wd-compat]
-    const token = wdCompatAuthToken(auth); if (!token) throw new Error('账号凭据暂不可用');
-    assertAccountRequestUrl(url, typeof apiHostForToken === 'function' ? apiHostForToken(token, PROFILE.apiHost) : PROFILE.apiHost);
-    headers.authorization = 'Bearer ' + token;
-  }
   if (request.isCancelled && request.isCancelled()) throw new Error('任务已停止');
   if (request.body && typeof request.body === 'object' && !Object.keys(headers).some(k => k.toLowerCase() === 'content-type')) headers['content-type'] = 'application/json';
-  const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), Math.min(60000, Math.max(500, Number(request.timeoutMs) || 15000)));
-  const cancelTimer = setInterval(() => { if (request.isCancelled && request.isCancelled()) controller.abort(); }, 100);
-  try {
-    const response = await fetch(url, { method: request.method || 'GET', headers, body: request.body == null ? undefined : (typeof request.body === 'string' ? request.body : JSON.stringify(request.body)), signal: controller.signal, redirect: 'manual' });
-    let text = ''; const chunks = []; let size = 0;
-    if (response.body) { const reader = response.body.getReader(); try { while (true) { const part = await reader.read(); if (part.done) break; size += part.value.byteLength; if (size > 1024 * 1024) { await reader.cancel(); throw new Error('HTTP 响应超过 1 MiB'); } chunks.push(Buffer.from(part.value)); } } finally { reader.releaseLock(); } text = Buffer.concat(chunks).toString('utf8'); }
-    let jsonBody = null; try { jsonBody = text ? JSON.parse(text) : null; } catch (_) {}
-    return { ok: response.ok, status: response.status, headers: { 'content-type': response.headers.get('content-type') || '' }, text, json: jsonBody };
-  } catch (e) { if (request.isCancelled && request.isCancelled()) throw new Error('任务已停止'); if (e && e.name === 'AbortError') throw new Error('HTTP 请求超时'); throw new Error(e && e.message === 'HTTP 响应超过 1 MiB' ? e.message : 'HTTP 请求失败'); } finally { clearTimeout(timer); clearInterval(cancelTimer); }
+  const uid = account && account.uid ? String(account.uid) : '';
+  let token = '';
+  if (uid) {
+    const raw = wdCompatDecryptAuthJson(JSON.parse(fs.readFileSync(accountBackupFile(uid), 'utf8'))); const auth = raw && raw.auth && typeof raw.auth === 'object' ? raw.auth : {}; // [wd-compat]
+    token = wdCompatAuthToken(auth); if (!token) throw new Error('账号凭据暂不可用');
+  }
+  const perform = async (currentToken) => {
+    const requestHeaders = { ...headers };
+    if (uid) {
+      assertAccountRequestUrl(url, typeof apiHostForToken === 'function' ? apiHostForToken(currentToken, PROFILE.apiHost) : PROFILE.apiHost);
+      requestHeaders.authorization = 'Bearer ' + currentToken;
+    }
+    const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), Math.min(60000, Math.max(500, Number(request.timeoutMs) || 15000)));
+    const cancelTimer = setInterval(() => { if (request.isCancelled && request.isCancelled()) controller.abort(); }, 100);
+    try {
+      const response = await fetch(url, { method: request.method || 'GET', headers: requestHeaders, body: request.body == null ? undefined : (typeof request.body === 'string' ? request.body : JSON.stringify(request.body)), signal: controller.signal, redirect: 'manual' });
+      let text = ''; const chunks = []; let size = 0;
+      if (response.body) { const reader = response.body.getReader(); try { while (true) { const part = await reader.read(); if (part.done) break; size += part.value.byteLength; if (size > 1024 * 1024) { await reader.cancel(); throw new Error('HTTP 响应超过 1 MiB'); } chunks.push(Buffer.from(part.value)); } } finally { reader.releaseLock(); } text = Buffer.concat(chunks).toString('utf8'); }
+      if (response.status === 401 && uid) throw Object.assign(new Error('登录身份过期'), { expired: true });
+      let jsonBody = null; try { jsonBody = text ? JSON.parse(text) : null; } catch (_) {}
+      return { ok: response.ok, status: response.status, headers: { 'content-type': response.headers.get('content-type') || '' }, text, json: jsonBody };
+    } catch (e) {
+      if (e && e.expired) throw e;
+      if (request.isCancelled && request.isCancelled()) throw new Error('任务已停止');
+      if (e && e.name === 'AbortError') throw new Error('HTTP 请求超时');
+      throw new Error(e && e.message === 'HTTP 响应超过 1 MiB' ? e.message : 'HTTP 请求失败');
+    } finally { clearTimeout(timer); clearInterval(cancelTimer); }
+  };
+  return uid ? withAccountAuthRetry(uid, token, perform) : perform('');
 }
-function automationPublicRun(run) { return { id: run.id, taskId: run.taskId, status: run.status, phase: run.phase || 'executing', sync: run.sync || null, stopRequested: !!run.stopRequested, startedAt: run.startedAt, finishedAt: run.finishedAt || 0, error: run.error || '', failureStage: run.failureStage || '', failureReason: run.failureReason || '', logs: run.logs, result: run.result || null }; }
+function automationPublicRun(run) { return { id: run.id, taskId: run.taskId, status: run.status, phase: run.phase || 'executing', sync: run.sync || null, stopRequested: !!run.stopRequested, startedAt: run.startedAt, finishedAt: run.finishedAt || 0, error: run.error || '', failureStage: run.failureStage || '', failureReason: run.failureReason || '', blockingOps: run.blockingOps || [], skipped: run.status === 'skipped', progress: run.progress || null, summary: run.summary || null, logs: run.logs, result: run.result || null }; }
+
+// 自动化「查询账号状态」：只读账号备份凭据与官方接口，不切换当前账号、不依赖宿主页面。
+async function automationAccountStatus(account, fields) {
+  const target = account || currentAccount();
+  if (!target || !target.uid) throw new Error('没有可用账号');
+  if (typeof recoverRejectedAccountFromLocalChain === 'function') recoverRejectedAccountFromLocalChain(target.uid);
+  if (credentialRejectionKnown(target.uid)) throw Object.assign(new Error('登录身份过期'), { expired: true });
+  const file = accountBackupFile(target.uid);
+  if (!fs.existsSync(file)) throw new Error('账号备份不存在');
+  const raw = wdCompatDecryptAuthJson(JSON.parse(fs.readFileSync(file, 'utf8'))); // [wd-compat]
+  const auth = raw && raw.auth && typeof raw.auth === 'object' ? raw.auth : {};
+  const token = wdCompatAuthToken(auth);
+  const result = { uid: target.uid, isPrimary: primaryAccountStore.get() === target.uid, checkin: {}, activity: {}, credits: {} };
+  const supportsCheckin = !(PROFILE.capabilities && PROFILE.capabilities.checkin === false);
+  const supportsGrowth = !(PROFILE.capabilities && PROFILE.capabilities.growthDaily === false);
+  const defaultFields = [];
+  if (supportsCheckin) defaultFields.push('checkin.today');
+  if (supportsGrowth) defaultFields.push('activity.today');
+  if (!defaultFields.length) defaultFields.push('credits');
+  const wanted = Array.isArray(fields) && fields.length ? fields : defaultFields;
+  if (wanted.includes('checkin.today') && supportsCheckin) {
+    const today = todayStr();
+    let mark = null;
+    try { mark = await CREDIT_USAGE_STORE.getDailyCheckin(target.uid, today); } catch (_) {}
+    const cache = loadCheckinCache();
+    const hit = mark || cache[target.uid];
+    result.checkin = {
+      today: !!(hit && hit.date === today && hit.ok && (hit.verified === true || classifyCheckinResult({ httpOk: true, code: hit.code, message: hit.message }).ok)),
+      verified: !!(hit && hit.date === today && hit.verified === true),
+      source: mark ? 'sqlite' : 'cache',
+    };
+  }
+  if (wanted.includes('activity.today') && supportsGrowth) {
+    if (!token) throw new Error('备份中无 accessToken');
+    result.activity = Object.assign({ source: 'server' }, await withAccountAuthRetry(target.uid, token, (current) => fetchGrowthTodayActive(current, {
+      apiHost: typeof apiHostForToken === 'function' ? apiHostForToken(current, PROFILE.apiHost) : PROFILE.apiHost,
+    })));
+  }
+  if (wanted.includes('activity.streak') && supportsGrowth) {
+    const streak = await growthStreakCache.get(target.uid);
+    result.activity.streak = { days: Number.isFinite(streak && streak.days) ? streak.days : null, status: streak && streak.status || 'unavailable' };
+  }
+  if (wanted.includes('credits')) {
+    if (!token) throw new Error('备份中无 accessToken');
+    const credits = await withAccountAuthRetry(target.uid, token, (current) => fetchCredits(current, raw.account || {}));
+    result.credits = { total: credits.credits, unlimited: !!credits.unlimited, cycleResetTime: credits.cycleResetTime || null };
+  }
+  return result;
+}
+
+// 例行发送自动选模型：读取该账号的官方模型目录与免费额度进度，免费额度优先，其次积分倍率最低。
+async function selectRoutineSendModel(uid, token) {
+  try {
+    const catalog = await loadModelQuotaCatalog(uid, token);
+    const freeIds = ((catalog && catalog.lines) || []).map((line) => line && line.freeId).filter(Boolean);
+    let progress = [];
+    if (freeIds.length) {
+      let progressToken = token;
+      try {
+        const current = readAccountBackupToken(uid).token;
+        if (current) progressToken = current;
+      } catch (_) {}
+      progress = await loadModelQuotaProgress(uid, progressToken, freeIds).catch(() => []);
+    }
+    return pickRoutineModel(catalog, { progress, now: Date.now() });
+  } catch (error) {
+    log(`[routine-send] 模型目录读取失败 使用默认模型: ${String(error && error.message || error).slice(0, 160)}`);
+    return { id: DEFAULT_ROUTINE_MODEL, name: DEFAULT_ROUTINE_MODEL, source: 'fallback' };
+  }
+}
+
+// 使用循环账号的备份凭据在云端新建会话并发送一条消息（不切换当前账号、不依赖宿主页面）。
+async function routineCloudSend(account, detail, context) {
+  const uid = String(account && account.uid || '').trim();
+  if (!uid) throw new Error('没有可用账号');
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) throw new Error('账号 ID 无效');
+  if (typeof recoverRejectedAccountFromLocalChain === 'function') recoverRejectedAccountFromLocalChain(uid);
+  if (credentialRejectionKnown(uid)) throw Object.assign(new Error('登录身份过期'), { expired: true });
+  const file = accountBackupFile(uid);
+  if (!fs.existsSync(file)) throw new Error('账号备份不存在');
+  let token = readAccountBackupToken(uid).token;
+  if (!token) throw new Error('备份中无 accessToken');
+  const message = String(detail && detail.message || '').trim();
+  if (!message) throw new Error('发送内容不能为空');
+  const timeoutMs = Math.min(300000, Math.max(1000, Number(detail && detail.timeoutMs) || 90000));
+  const hostFor = (value) => typeof apiHostForToken === 'function' ? apiHostForToken(value, PROFILE.apiHost) : PROFILE.apiHost;
+  const isCancelled = context && typeof context.isCancelled === 'function'
+    ? context.isCancelled
+    : (typeof (detail && detail.isCancelled) === 'function' ? detail.isCancelled : null);
+  if (isCancelled && isCancelled()) throw new Error('任务已停止');
+  const requested = String(detail && detail.model || '').trim();
+  const model = requested && requested.toLowerCase() !== 'auto'
+    ? { id: requested, name: requested, source: 'specified' }
+    : await selectRoutineSendModel(uid, token);
+  if (isCancelled && isCancelled()) throw new Error('任务已停止');
+  const abortController = new AbortController();
+  let cancelTimer = null;
+  let createdConversationId = '';
+  let createdSessionId = '';
+  let recordedLedger = false;
+  const taskId = String((context && context.taskId) || (detail && detail.taskId) || '').trim();
+  const runId = String((context && context.runId) || (detail && detail.runId) || '').trim();
+  const recordLedger = (stopReason) => {
+    if (!createdConversationId || recordedLedger) return;
+    recordedLedger = true;
+    try {
+      // 只记元数据（白名单字段由账本裁剪），写入失败不影响任务成功判定，也不触碰官方库。
+      recordCloudSession(DATA_DIR, {
+        accountUid: uid,
+        conversationId: createdConversationId,
+        sessionId: createdSessionId,
+        model: model.id,
+        stopReason: String(stopReason || ''),
+        taskId,
+        runId,
+      });
+    } catch (error) {
+      log(`[routine-send] 云端会话账本写入失败: ${String(error && error.message || error).slice(0, 160)}`);
+    }
+  };
+  if (isCancelled) {
+    if (isCancelled()) abortController.abort();
+    else {
+      cancelTimer = setInterval(() => { if (isCancelled()) abortController.abort(); }, 100);
+      cancelTimer.unref && cancelTimer.unref();
+    }
+  }
+  try {
+    if (abortController.signal.aborted) throw new Error('任务已停止');
+    const created = await withAccountAuthRetry(uid, token, (current) => activateGrowthAccount(current, {
+      apiHost: hostFor(current),
+      prompt: message,
+      model: model.id,
+      purpose: 'routine',
+      timeoutMs,
+      signal: abortController.signal,
+    }));
+    createdConversationId = String(created && created.conversationId || '');
+    createdSessionId = String(created && created.sessionId || '');
+    if (abortController.signal.aborted) throw new Error('任务已停止');
+    const stopReason = String(created && created.stopReason || '');
+    if (!created || created.ok !== true) {
+      // 云端会话已经建好，记账本让运行结束清理可以删掉它，避免只保活却留下垃圾会话。
+      recordLedger(stopReason);
+      throw new Error('云端发送未完成 ' + (stopReason || 'unknown'));
+    }
+    let active = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (abortController.signal.aborted) throw new Error('任务已停止');
+      let checkToken = token;
+      try { checkToken = readAccountBackupToken(uid).token || token; } catch (_) {}
+      const today = await withAccountAuthRetry(uid, checkToken, (current) => fetchGrowthTodayActive(current, {
+        apiHost: hostFor(current),
+      }));
+      if (abortController.signal.aborted) throw new Error('任务已停止');
+      active = today.is_active === true;
+      if (active || attempt === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (abortController.signal.aborted) throw new Error('任务已停止');
+    }
+    if (!active) {
+      recordLedger(stopReason);
+      throw new Error('云端发送后活跃地图未更新 请检查登录状态');
+    }
+    log(`[routine-send] 账号 ${uid.slice(0, 8)} 已发送 会话=${String(created.conversationId || '').slice(0, 120)} 模型=${model.id} 来源=${model.source} stopReason=${stopReason}`);
+    recordLedger(stopReason);
+    return {
+      accountUid: uid,
+      conversationId: created.conversationId || '',
+      sessionId: created.sessionId || '',
+      stopReason,
+      messageId: created.messageId || '',
+      requestId: created.requestId || '',
+      model: model.id,
+      modelName: model.name || model.id,
+      modelSource: model.source,
+      active,
+    };
+  } catch (error) {
+    // 401 发生在消息已发出阶段时，错误对象带着已建好的会话 ID：同样记账本交给运行结束清理。
+    if (error && error.conversationId && !createdConversationId) {
+      createdConversationId = String(error.conversationId);
+      createdSessionId = String(error.sessionId || '');
+      recordLedger('');
+    } else if (createdConversationId) {
+      recordLedger('');
+    }
+    abortController.abort();
+    throw error;
+  } finally {
+    if (cancelTimer) clearInterval(cancelTimer);
+  }
+}
+
+/** 用账号备份凭据删除一个云端会话，供云端会话列表删除与运行结束自动清理共用。 */
+async function deleteRoutineCloudConversation(uid, conversationId) {
+  const target = String(conversationId || '').trim();
+  if (!target || target.length > 200 || /[\u0000-\u001f\u007f]/.test(target)) throw new Error('云端会话 ID 无效');
+  const accountUid = String(uid || '').trim();
+  if (!accountUid) throw new Error('没有可用账号');
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(accountUid)) throw new Error('账号 ID 无效');
+  if (typeof recoverRejectedAccountFromLocalChain === 'function') recoverRejectedAccountFromLocalChain(accountUid);
+  if (credentialRejectionKnown(accountUid)) throw Object.assign(new Error('登录身份过期'), { expired: true });
+  const file = accountBackupFile(accountUid);
+  if (!fs.existsSync(file)) throw new Error('账号备份不存在');
+  const token = readAccountBackupToken(accountUid).token;
+  if (!token) throw new Error('备份中无 accessToken');
+  const hostFor = (value) => typeof apiHostForToken === 'function' ? apiHostForToken(value, PROFILE.apiHost) : PROFILE.apiHost;
+  return withAccountAuthRetry(accountUid, token, (current) => deleteGrowthCloudConversation(current, {
+    apiHost: hostFor(current),
+    conversationId: target,
+    timeoutMs: 20000,
+  }));
+}
+
+/**
+ * 运行结束后自动清理本次运行新建的云端会话：云端发送只用于保活跃度，
+ * 会话留在云端没有意义。删除成功才移除账本条目，失败保留条目下次在会话页手动清理。
+ */
+async function cleanupRoutineCloudSessionsForRun(runId) {
+  const id = String(runId || '').trim();
+  if (!id) return { cleaned: 0, failed: 0 };
+  let entries = [];
+  try {
+    entries = listCloudSessions(DATA_DIR).filter((entry) => entry && entry.runId === id && entry.conversationId && entry.accountUid);
+  } catch (_) {
+    return { cleaned: 0, failed: 0 };
+  }
+  let cleaned = 0;
+  let failed = 0;
+  for (const entry of entries) {
+    try {
+      await deleteRoutineCloudConversation(entry.accountUid, entry.conversationId);
+      const removed = deleteCloudSession(DATA_DIR, entry.id);
+      if (removed && removed.error) {
+        failed += 1;
+        log(`[routine-send] 云端会话已删除但账本移除失败 账号 ${String(entry.accountUid).slice(0, 8)} 会话=${String(entry.conversationId).slice(0, 120)}: ${String(removed.error).slice(0, 160)}`);
+        continue;
+      }
+      cleaned += 1;
+    } catch (error) {
+      failed += 1;
+      log(`[routine-send] 自动清理云端会话失败 账号 ${String(entry.accountUid).slice(0, 8)} 会话=${String(entry.conversationId).slice(0, 120)}: ${String(error && error.message || error).slice(0, 160)}`);
+    }
+  }
+  if (cleaned || failed) log(`[routine-send] 运行结束清理云端会话 已删除=${cleaned} 失败=${failed}`);
+  return { cleaned, failed };
+}
+
 
 let accountSwitchInProgress = false;
 const accountSyncFailures = new Map();
@@ -811,20 +1083,131 @@ async function findShellSessionIds(rows) {
   return shells;
 }
 
+// 按任务 id + 触发槽位去重独立应用的能力边界跳过记录：同一分钟槽位不重复生成。
+const standaloneSkippedSlots = new Map();
+const standaloneBlockLog = new Map();
+function standaloneScheduleSlot(task, now = Date.now()) {
+  const schedule = task && task.schedule || {};
+  const date = new Date(now);
+  const pad = (n) => String(n).padStart(2, '0');
+  const minute = date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+  return (schedule.type === 'interval' ? 'interval' : String(schedule.type || 'manual')) + ':' + minute;
+}
+function noteStandaloneBlockedRun(task, ops) {
+  const id = String(task && task.id || '');
+  const key = id + '|' + ops.join(',');
+  if (standaloneBlockLog.get(id) === key) return;
+  standaloneBlockLog.delete(id);
+  standaloneBlockLog.set(id, key);
+  log(`[automation] 独立应用跳过任务 ${id} 阻断操作 ${ops.join(' ')}`);
+}
+// 逐账号失败原因脱敏：只保留可读短句，不写凭据、token 或整段响应体。
+function sanitizeAutomationRunReason(value) {
+  return String(value == null ? '' : value)
+    .replace(/\r?\n/g, ' ')
+    .replace(/bearer\s+[A-Za-z0-9._~+/-]+/gi, 'Bearer 已隐藏')
+    .replace(/(authorization|cookie|token|secret|password|api[_-]?key)\s*[:=]\s*[^\s,;]+/gi, '$1 已隐藏')
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '凭据已隐藏')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+// 把已有 run.logs 与 run.progress 归集成逐账号结果：四类结果 + 云端会话 ID，不新建数据源。
+function automationResultCategory(text) {
+  const value = String(text || '');
+  // 冷却期主动跳过本次检查：文案里的「上次失败」只说明跳过原因，不算本次失败。
+  if (/跳过本次检查/.test(value)) return 'skipped';
+  // 登录态与凭据过期即使被任务 logic.catch 吃掉、文案里没有「失败」二字，也必须归为失败。
+  if (/登录身份过期|身份过期|凭据过期|登录已过期|未登录|请重新登录|登录状态失效|token\s*失效|HTTP\s*40[13]\b|失败|错误|error/i.test(value)) return 'failed';
+  if (/尚未领养 Buddy|跳过|暂不派出|已用完|暂无/.test(value)) return 'skipped';
+  if (/旅行中|正在旅行|派出|旅行状态|traveling|travelling/i.test(value)) return 'traveling';
+  if (/领取成功|已选择|成功/.test(value)) return 'success';
+  return '';
+}
+function buildAutomationRunSummary(run) {
+  const summary = { success: [], traveling: [], skipped: [], failed: [], conversationIds: [] };
+  if (!run || typeof run !== 'object') return summary;
+  const seenConv = new Set();
+  const byAccount = new Map();
+  const genericFailure = /部分账号 Buddy 操作失败 请查看运行记录|任务已停止/;
+  const priority = { failed: 3, traveling: 2, skipped: 1, success: 0 };
+  const pushResult = (category, account, text) => {
+    const acc = String(account || '').trim().slice(0, 80);
+    const value = sanitizeAutomationRunReason(text);
+    const prev = byAccount.get(acc);
+    if (!acc || !value) return;
+    // 失败不能被同账号后续的跳过或成功日志覆盖；同级保留更靠后的结果文本。
+    if (prev && (priority[prev.category] || 0) > (priority[category] || 0)) return;
+    byAccount.set(acc, { category, text: value });
+  };
+  for (const entry of Array.isArray(run.logs) ? run.logs : []) {
+    const line = String(entry && entry.message || '');
+    const conv = /^\[routine-send\] 账号 (\S+) 已发送 会话=(\S+)/.exec(line);
+    if (conv) {
+      const account = conv[1];
+      const id = conv[2];
+      const key = account + '|' + id;
+      if (!seenConv.has(key)) { seenConv.add(key); summary.conversationIds.push({ account, id }); }
+      if (!byAccount.has(account)) pushResult('success', account, '云端会话已创建');
+      continue;
+    }
+    const result = /^任务日志:\s*账号\s+(\S+)\s+(.+)$/.exec(line);
+    if (!result) continue;
+    const category = automationResultCategory(result[2]);
+    if (category) pushResult(category, result[1], result[2]);
+  }
+  const progress = run.progress && typeof run.progress === 'object' ? run.progress : null;
+  for (const item of Array.isArray(progress && progress.failures) ? progress.failures : []) {
+    const reason = sanitizeAutomationRunReason(item && item.reason);
+    if (!reason || genericFailure.test(reason)) continue;
+    const account = String(item && item.account || '').trim().slice(0, 80) || '未知账号';
+    pushResult('failed', account, reason);
+  }
+  for (const item of Array.isArray(progress && progress.skips) ? progress.skips : []) {
+    const account = String(item && item.account || '').trim().slice(0, 80);
+    if (account && !byAccount.has(account)) pushResult('skipped', account, item && item.reason || '账号未满足条件 跳过');
+  }
+  for (const [account, item] of byAccount) {
+    if (!account || genericFailure.test(item.text)) continue;
+    if (item.category === 'failed') summary.failed.push({ account, reason: item.text });
+    else if (item.category === 'skipped') summary.skipped.push({ account, reason: item.text });
+    else if (item.category === 'traveling') summary.traveling.push({ account, text: item.text });
+    else summary.success.push({ account, text: item.text });
+  }
+  return summary;
+}
 function startAutomationRun(task, event = null) {
-  // 独立应用没有宿主页面：纯 HTTP / 本地状态任务（内置签到、派猫猫旅行）照常执行，
-  // 需要 DOM 或宿主会话操作的任务直接返回明确的失败记录。
-  const standaloneSafe = STANDALONE_WINDOW && taskRunsWithoutHostPage(task);
-  if (STANDALONE_WINDOW && !standaloneSafe) {
+  // 独立应用没有宿主页面：不依赖宿主页面的任务照常执行；阻断任务到点生成明确的
+  // skipped 记录（不计入失败次数与失败统计），并写明具体阻断 op。
+  const blockingOps = typeof blockingOpsForStandalone === 'function' ? blockingOpsForStandalone(task) : (taskRunsWithoutHostPage(task) ? [] : ['dom.*']);
+  const standaloneSafe = STANDALONE_WINDOW && blockingOps.length === 0;
+  if (STANDALONE_WINDOW && blockingOps.length) {
+    const slot = standaloneScheduleSlot(task);
+    const dedupeKey = String(task && task.id || '') + '|' + blockingOps.join(',') + '|' + slot;
+    if (standaloneSkippedSlots.has(dedupeKey)) return null;
+    if (standaloneSkippedSlots.size > 200) {
+      const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+      for (const [key, at] of standaloneSkippedSlots) if (at < cutoff) standaloneSkippedSlots.delete(key);
+    }
+    standaloneSkippedSlots.set(dedupeKey, Date.now());
     const id = 'run_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
+    const reason = '独立应用暂不支持 ' + blockingOps.join(' ');
     const run = {
-      id, taskId: task && task.id, status: 'failed', startedAt: Date.now(), finishedAt: Date.now(),
-      error: '独立应用模式暂不支持自动执行任务', failureStage: 'unsupported', failureReason: '独立应用模式暂不支持自动执行任务',
+      id, taskId: task && task.id, status: 'skipped', phase: 'skipped', startedAt: Date.now(), finishedAt: Date.now(),
+      error: reason, failureStage: '', failureReason: '', blockingOps, standaloneSafe: false,
       logs: [], result: null,
+      summary: { success: [], traveling: [], skipped: [{ account: '', reason }], failed: [], conversationIds: [] },
+      progress: {
+        current: 0, total: 0, account: '', label: reason, updatedAt: Date.now(),
+        success: 0, skipped: 1, failed: 0, failures: [],
+        skips: [{ account: '', op: blockingOps.join(' '), reason }],
+      },
     };
     automationRuns.set(id, run);
+    noteStandaloneBlockedRun(task, blockingOps);
     return run;
   }
+  standaloneBlockLog.delete(String(task && task.id || ''));
   if (automationRuns.size > 200) {
     for (const [key, value] of automationRuns) {
       if (value.status !== 'running') automationRuns.delete(key);
@@ -832,11 +1215,64 @@ function startAutomationRun(task, event = null) {
     }
   }
   const id = 'run_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
-  const run = { id, taskId: task.id, status: 'running', phase: 'executing', startedAt: Date.now(), finishedAt: 0, error: '', failureStage: '', failureReason: '', logs: [], result: null, standaloneSafe };
+  const run = { id, taskId: task.id, status: 'running', phase: 'executing', startedAt: Date.now(), finishedAt: 0, error: '', failureStage: '', failureReason: '', progress: null, logs: [], result: null, standaloneSafe, summary: null };
   const isCancelled = () => run.stopRequested === true || run.status === 'cancelled' || run.superseded === true;
   log('[automation] start ' + JSON.stringify({ runId: id, taskId: task.id, source: event && event.source || '' }));
+  // 账号粒度结果直接写进 run.progress，与手动运行共用同一进度数据源；skipped 不污染失败统计。
+  const accountStats = { success: 0, skipped: 0, failed: 0, failures: [], skips: [] };
+  let activeAccount = '';
+  let activeIndex = 0;
+  let activeError = '';
+  let activeErrorOp = '';
+  let activeSkip = null;
+  let activeCompleted = 0;
+  const syncProgressStats = () => {
+    if (!run.progress) run.progress = { current: 0, total: 0, account: '', label: '', updatedAt: Date.now() };
+    run.progress.success = accountStats.success;
+    run.progress.skipped = accountStats.skipped;
+    run.progress.failed = accountStats.failed;
+    run.progress.failures = accountStats.failures.slice();
+    run.progress.skips = accountStats.skips.slice();
+    run.progress.updatedAt = Date.now();
+    run.summary = buildAutomationRunSummary(run);
+  };
+  const finishActiveAccount = () => {
+    if (!activeAccount) return;
+    if (activeError) {
+      accountStats.failed++;
+      if (accountStats.failures.length < 30) accountStats.failures.push({ account: activeAccount, op: activeErrorOp || 'account.forEach', reason: sanitizeAutomationRunReason(activeError) });
+    } else if (activeSkip) {
+      accountStats.skipped++;
+      if (accountStats.skips.length < 30) accountStats.skips.push({ account: activeAccount, op: activeSkip.op, reason: sanitizeAutomationRunReason(activeSkip.reason) });
+    } else if (activeCompleted > 0) {
+      accountStats.success++;
+    }
+    activeAccount = ''; activeIndex = 0; activeError = ''; activeErrorOp = ''; activeSkip = null; activeCompleted = 0;
+    syncProgressStats();
+  };
+  const noteAccountLog = (message) => {
+    const line = String(message || '');
+    const stepError = /^step:error:\d+:([^:]+):(.*)$/.exec(line);
+    if (stepError) {
+      if (!activeError) { activeError = stepError[2]; activeErrorOp = stepError[1]; }
+      return;
+    }
+    if (/^step:complete:/.test(line)) { activeCompleted++; return; }
+    if (/^account:skip:\S+/.test(line)) {
+      if (!activeSkip) activeSkip = { op: 'account.forEach', reason: '账号未满足条件 未执行该账号' };
+      return;
+    }
+    if (/^account:checkin:skipped$/.test(line)) {
+      if (!activeSkip) activeSkip = { op: 'account.checkin', reason: '当天已确认签到 跳过请求' };
+      return;
+    }
+    if (/^account:checkin:failed$/.test(line)) {
+      if (!activeError) { activeError = '账号签到失败'; activeErrorOp = 'account.checkin'; }
+    }
+  };
   const appendRunLog = (message) => {
     run.logs.push({ at: Date.now(), message: String(message || '').slice(0, 300) });
+    noteAccountLog(message);
     // 单次运行最多保留 500 条日志，避免长任务内存和 /api/automations 响应无限增长。
     if (run.logs.length > 500) run.logs.splice(0, run.logs.length - 500);
   };
@@ -845,10 +1281,32 @@ function startAutomationRun(task, event = null) {
   const runScopedState = scopedState.get, setRunState = scopedState.set;
   const publicAccounts = () => listAccounts(DATA_DIR).map(a => ({uid:a.uid,nickname:a.nickname,isPrimary:primaryAccountStore.get()===a.uid}));
   const publicCurrent = () => { const a = currentAccount(); return a ? {uid:a.uid,nickname:a.nickname,isPrimary:primaryAccountStore.get()===a.uid} : null; };
+  let lastProgressKey = '';
+  let runToastSeq = 0;
+  const updateRunProgress = (progress) => {
+    const next = {
+      current: Math.max(0, Number(progress && progress.current) || 0),
+      total: Math.max(0, Number(progress && progress.total) || 0),
+      account: String(progress && progress.account || '').trim().slice(0, 80),
+      label: String(progress && progress.label || '').trim().slice(0, 120),
+      updatedAt: Date.now(),
+    };
+    if (next.current > 0 && (activeIndex !== next.current || activeAccount !== next.account)) {
+      finishActiveAccount();
+      activeIndex = next.current;
+      activeAccount = next.account || ('账号 ' + next.current);
+    }
+    const key = [next.current, next.total, next.account, next.label].join('|');
+    if (key === lastProgressKey) { syncProgressStats(); return; }
+    lastProgressKey = key;
+    run.progress = next;
+    syncProgressStats();
+  };
   const runDeps = {
     runId: id,
     primaryAccount: async () => publicAccounts().find(a => a.isPrimary) || null,
     event,
+    onProgress: updateRunProgress,
     orderCheckinAccounts: (accounts) => accountCreditCache.order(accounts),
     listAccounts: async () => publicAccounts(),
     currentAccount: publicCurrent,
@@ -860,22 +1318,39 @@ function startAutomationRun(task, event = null) {
       return result;
     },
     httpRequest: automationHttpRequest,
+    accountStatus: (account, fields) => automationAccountStatus(account, fields),
+    sessionCloudCreate: (account, detail) => routineCloudSend(account, detail, { taskId: task.id, runId: id, isCancelled }),
     getState: runScopedState,
     setState: setRunState,
     isCancelled,
-    notifyToast: async (level, message) => {
-      appendRunLog('notify:toast:' + level + (message ? ':' + String(message).slice(0, 80) : ''));
-      return { ok: true, skipped: true };
+    notifyToast: async (level, message, detail) => {
+      const options = normalizeToastOptions({ ...(detail && typeof detail === 'object' ? detail : {}), level });
+      const toastId = options.id || 'notice-' + id + '-' + (++runToastSeq);
+      // 只记级别与 id，绝不把插值后的 message 写进 run.logs（防凭据泄漏）。
+      appendRunLog('notify:toast:' + options.level);
+      pushToastEvent({
+        action: 'show', id: toastId, level: options.level,
+        duration: options.duration, message: String(message == null ? '' : message).slice(0, 2000),
+      });
+      return { ok: true, id: toastId };
+    },
+    dismissToast: async (toastId) => {
+      const options = normalizeToastOptions({ id: toastId }, true);
+      appendRunLog('notify:dismiss:' + options.id);
+      pushToastEvent({ action: 'dismiss', id: options.id });
+      return { ok: true, id: options.id };
     },
     log: appendRunLog,
   };
   run.completion = executeTask(task, { ...runDeps, profileId: PROFILE.id })
     .then(async (result) => {
+      finishActiveAccount();
       if (isCancelled()) throw new Error('任务已停止');
       if (run.status === 'running') { run.status = 'success'; run.result = result; run.finishedAt = Date.now(); }
       log('[automation] finish ' + JSON.stringify({ runId: id, status: run.status, error: run.error }));
     })
     .catch(async (error) => {
+      finishActiveAccount();
       run.status = isCancelled() ? 'cancelled' : 'failed';
       run.error = String(error && error.message || error);
       if (run.status === 'failed') {
@@ -890,9 +1365,21 @@ function startAutomationRun(task, event = null) {
       log('[automation] finish ' + JSON.stringify({ runId: id, status: run.status, error: run.error, stage: run.failureStage }));
     })
     .finally(async () => {
+      run.summary = buildAutomationRunSummary(run);
       // Include cached/skipped results and refresh once after the whole run so an
       // earlier account snapshot cannot leave the open panel with stale badges.
       if (task.id === 'daily-account-checkin') notifyAccountsUpdated();
+      // 云端发送只用于保活跃度：运行结束（无论成功失败）删除本次新建的云端会话，
+      // 失败保留账本条目，可在会话页云端会话分区手动删除。
+      try {
+        if (typeof cleanupRoutineCloudSessionsForRun === 'function') {
+          const cloudCleanup = await cleanupRoutineCloudSessionsForRun(id);
+          if (cloudCleanup.cleaned) appendRunLog('session:cloud-cleaned:' + cloudCleanup.cleaned);
+          if (cloudCleanup.failed) appendRunLog('session:cloud-cleanup-failed:' + cloudCleanup.failed);
+        }
+      } catch (error) {
+        log('[routine-send] 运行结束清理云端会话失败: ' + error.message);
+      }
       // 运行结束时才收敛：任务刚创建会话时还要用 session.wait 等回复，边跑边删
       // 会把正在用的会话删掉。先把本次结果回写到保留记录（失败/停止的会话受保护），
       // 再按档位清理；档位为 0 时只清成功且非最近一次的旧会话。

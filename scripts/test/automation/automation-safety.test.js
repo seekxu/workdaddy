@@ -45,6 +45,7 @@ test('waitUntil 内的会话来发送/创建任务被校验拒绝', () => {
   assert.throws(() => validateTask(makeTask([{ op: 'session.send', message: 'hi' }])), /waitUntil/);
   assert.throws(() => validateTask(makeTask([{ op: 'session.create' }])), /waitUntil/);
   assert.throws(() => validateTask(makeTask([{ op: 'session.sendCurrent', message: 'hi' }])), /waitUntil/);
+  assert.throws(() => validateTask(makeTask([{ op: 'session.cloudCreate', message: '1+1=' }])), /waitUntil/);
   assert.doesNotThrow(() => validateTask(makeTask([{ op: 'vars.set', key: 'ready', value: true }])));
 });
 test('内置任务默认开启，升级采用新定时并按产品改写请求域名与清理旧副本', (t) => {
@@ -105,7 +106,7 @@ test('连续登录奖励任务结构合法，只装有两个国产产品，带�
   assert.match(raw, /"key":"growthStreakClaimDay"|"key": "growthStreakClaimDay"/);
   assert.match(raw, /"scope":"account"|"scope": "account"/);
   assert.deepEqual(automation.builtinAutomationPresetFiles(PROFILES['workbuddy-cn']),
-    ['buddy-travel.json', 'daily-account-checkin.json', 'daily-growth-streak-claim.json']);
+    ['buddy-travel.json', 'daily-account-checkin.json', 'daily-growth-streak-claim.json', 'keep-accounts-active-hy3-skip-active-today.json']);
   assert.deepEqual(automation.builtinAutomationPresetFiles(PROFILES['codebuddy-cn']), automation.builtinAutomationPresetFiles(PROFILES['workbuddy-cn']));
   assert.deepEqual(automation.builtinAutomationPresetFiles(PROFILES['workbuddy-ai']), ['daily-account-checkin.json']);
   assert.deepEqual(automation.builtinAutomationPresetFiles(PROFILES['codebuddy-intl']), []);

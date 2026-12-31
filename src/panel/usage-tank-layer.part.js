@@ -1988,12 +1988,41 @@
     }
     function receiveToast(detail) {
       if (!alive) throw new Error('通知组件已关闭');
+      if (!detail || typeof detail !== 'object') return { ok: false, skipped: true };
       if (detail.action === 'dismiss') { toastRuntime.dismiss(detail.id); return { ok: true, id: detail.id }; }
-      var id = toastRuntime.show(Object.assign({}, detail, { message: wbsTranslateString(String(detail.message || ''), WBS_LANGUAGE) }));
+      var payload = { message: wbsTranslateString(String(detail.message || ''), WBS_LANGUAGE) };
+      if (detail.id) payload.id = detail.id;
+      if (detail.level) payload.level = detail.level;
+      if (detail.duration) payload.duration = detail.duration;
+      var id = toastRuntime.show(payload);
       return { ok: true, id: id };
     }
     window.__wbsNotifyToast = receiveToast;
     registerDisposer(function () { if (window.__wbsNotifyToast === receiveToast) delete window.__wbsNotifyToast; });
+    // 拉取 daemon 自动化通知并在面板内展示：不弹系统托盘气泡，不做静默 stub。
+    var toastPollCursor = null;
+    var toastPollBusy = false;
+    function pollDaemonToasts() {
+      if (!alive || toastPollBusy || document.visibilityState !== 'visible') return;
+      toastPollBusy = true;
+      var firstPoll = toastPollCursor === null;
+      api('/api/notify/poll' + (firstPoll ? '' : '?since=' + toastPollCursor)).then(function (result) {
+        if (!result) return;
+        // 首次只同步游标 不重放 daemon 队列里此前累积的历史通知
+        if (firstPoll) {
+          if (Number.isFinite(result.cursor)) toastPollCursor = result.cursor;
+          return;
+        }
+        if (Number.isFinite(result.cursor)) toastPollCursor = result.cursor;
+        var events = Array.isArray(result.events) ? result.events : [];
+        events.forEach(function (detail) {
+          if (!detail || typeof detail !== 'object') return;
+          try { receiveToast(detail); } catch (e) {}
+        });
+      }).catch(function () {}).finally(function () { toastPollBusy = false; });
+    }
+    var toastPollTimer = setInterval(pollDaemonToasts, 1200);
+    registerDisposer(function () { clearInterval(toastPollTimer); });
 
     function isVisibleHealthNode(node) {
       if (!node || !node.isConnected || (node.closest && node.closest('.wbs-root'))) return false;

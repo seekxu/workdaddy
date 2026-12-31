@@ -149,8 +149,18 @@ function handleApi(req, res) {
         });
       }
       return item;
+    }).filter(item => !STANDALONE_WINDOW || standaloneCapabilityAllowed(item))
+      .map(item => STANDALONE_WINDOW ? standaloneCapabilityItem(item) : item);
+    const standalone = !!STANDALONE_WINDOW;
+    return json(res, 200, {
+      ok: true,
+      standalone,
+      schemaVersion: AUTOMATION_SCHEMA_VERSION,
+      supportedSchemaVersions: [1, 2, 3],
+      capabilities,
+      protocolZh: standalone ? standaloneProtocolText('zh', capabilities) : automationCapabilityText('zh', PROFILE.id),
+      protocolEn: standalone ? standaloneProtocolText('en', capabilities) : automationCapabilityText('en', PROFILE.id),
     });
-    return json(res, 200, { ok: true, schemaVersion: AUTOMATION_SCHEMA_VERSION, supportedSchemaVersions: [1, 2, 3], capabilities, protocolZh: automationCapabilityText('zh', PROFILE.id), protocolEn: automationCapabilityText('en', PROFILE.id) });
   }
 
   if (req.method === 'GET' && p === '/api/automations/discovery') {
@@ -408,6 +418,12 @@ function handleApi(req, res) {
     return json(res, 200, { ok: true, ...buildAutomationSnapshot() });
   }
 
+  // 面板拉取自动化通知事件：daemon 只排队事件，不把通知正文写进日志。
+  if (req.method === 'GET' && p === '/api/notify/poll') {
+    const since = Number(url.searchParams.get('since')) || 0;
+    return json(res, 200, { ok: true, cursor: pendingToastSeq, events: pendingToastEvents.filter((event) => event.seq > since) });
+  }
+
   // 长轮询：前端带着当前签名等待，数据变化或超时（默认 25 秒）后返回，
   // 避免自动化面板每 2.5 秒重复拉取全部任务和运行日志。
   if (req.method === 'GET' && p === '/api/automations/watch') {
@@ -502,7 +518,30 @@ function handleApi(req, res) {
         writeAutomations(DATA_DIR, allTasks);
         invalidateAutomationsCache();
         wakeAutomationScheduler();
-        return json(res, 200, { ok: true, task: stored });
+        const blockingOps = STANDALONE_WINDOW && typeof blockingOpsForStandalone === 'function' ? blockingOpsForStandalone(stored) : [];
+        const repair = standaloneRepairInfo(stored, blockingOps);
+        return json(res, 200, {
+          ok: true,
+          task: stored,
+          standaloneRunnable: blockingOps.length === 0,
+          standaloneBlockingOps: blockingOps,
+          standaloneRepairHint: repair ? repair.message : '',
+          standaloneRepair: repair,
+        });
+      } catch (error) { return json(res, 400, { ok: false, error: error.message }); }
+    });
+  }
+
+  if (req.method === 'POST' && p === '/api/automations/hy3-upgrade') {
+    return readBody(req).then((body) => {
+      try {
+        if (!STANDALONE_WINDOW) return json(res, 409, { ok: false, error: '仅独立应用支持该升级' });
+        const id = String(body && body.id || '').trim();
+        const result = migrateStandaloneHy3Tasks(DATA_DIR, { id });
+        if (result.skipped) return json(res, 409, { ok: false, error: '该任务无需升级为云端发送' });
+        invalidateAutomationsCache();
+        wakeAutomationScheduler();
+        return json(res, 200, { ok: true, migrated: result.migrated, ...buildAutomationSnapshot() });
       } catch (error) { return json(res, 400, { ok: false, error: error.message }); }
     });
   }
@@ -512,7 +551,10 @@ function handleApi(req, res) {
       try {
         const id = String(body && body.id || '').trim();
         const task = (typeof readCurrentAutomations === 'function' ? readCurrentAutomations() : readAutomations(DATA_DIR)).find((item) => item.id === id);
-        if (STANDALONE_WINDOW && task && !taskRunsWithoutHostPage(task)) return json(res, 409, { ok: false, error: '独立应用模式暂不支持自动执行任务' });
+        if (STANDALONE_WINDOW && task) {
+          const blockingOps = typeof blockingOpsForStandalone === 'function' ? blockingOpsForStandalone(task) : (taskRunsWithoutHostPage(task) ? [] : ['dom.*']);
+          if (blockingOps.length) return json(res, 409, { ok: false, error: '独立应用暂不支持 ' + blockingOps.join(' '), blockingOps, standaloneBlockingOps: blockingOps });
+        }
         if (!task) {
           // 面板在账号上下文未知时会展示带账号范围的任务；此时不能以「任务不存在」
           // 糊过去，也不能拿未知账号执行，必须让用户先恢复账号。
@@ -593,7 +635,10 @@ function handleApi(req, res) {
           selected.forEach((task) => { task.enabled = action === 'enable'; task.updatedAt = Date.now(); });
           writeAutomations(DATA_DIR, tasks);
         } else if (action === 'run') {
-          if (STANDALONE_WINDOW && selected.some((task) => !taskRunsWithoutHostPage(task))) return json(res, 409, { ok: false, error: '所选任务包含需要宿主页面的操作 独立应用模式暂不支持自动执行任务' });
+          if (STANDALONE_WINDOW && action === 'run') {
+            const blockingOps = [...new Set(selected.flatMap((task) => typeof blockingOpsForStandalone === 'function' ? blockingOpsForStandalone(task) : (taskRunsWithoutHostPage(task) ? [] : ['dom.*'])))].sort();
+            if (blockingOps.length) return json(res, 409, { ok: false, error: '所选任务包含独立应用暂不支持的操作 ' + blockingOps.join(' '), blockingOps, standaloneBlockingOps: blockingOps });
+          }
           if (selected.some((task) => !canManuallyRunTask(task))) return json(res, 409, { ok: false, error: '此任务由事件或定时自动触发 无需手动运行' });
           const blocked = selected.filter((task) => accountContextGuardError(task));
           if (blocked.length) return json(res, 409, { ok: false, error: accountContextGuardError(blocked[0]), accountContextUnknown: true });

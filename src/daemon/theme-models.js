@@ -2194,8 +2194,12 @@ function readBuiltinAutomationMarkers() {
 // 返回固定长度 SHA-256，避免任务较多时把完整 JSON 塞进 URL 造成超长请求。
 function automationStateSignature(tasks, runs, markers, accountContext) {
   const payload = JSON.stringify([
-    tasks.map((task) => [task.id, task.enabled, task.updatedAt, task.revision, task.name, task.description, task.schedule, task.trigger]),
-    runs.map((run) => [run.id, run.taskId, run.status, run.phase, run.startedAt, run.finishedAt, run.error, run.failureStage, run.failureReason, run.stopRequested, run.logs ? run.logs.length : 0]),
+    tasks.map((task) => [task.id, task.enabled, task.updatedAt, task.revision, task.name, task.description, task.schedule, task.trigger,
+      typeof blockingOpsForStandalone === 'function' ? blockingOpsForStandalone(task) : (taskRunsWithoutHostPage(task) ? [] : ['dom.*']),
+      typeof isStandaloneHy3KeepAliveTask === 'function' ? isStandaloneHy3KeepAliveTask(task) : false]),
+    runs.map((run) => [run.id, run.taskId, run.status, run.phase, run.startedAt, run.finishedAt, run.error, run.failureStage, run.failureReason, run.stopRequested, run.logs ? run.logs.length : 0,
+      run.progress ? [run.progress.current, run.progress.total, run.progress.account, run.progress.label, run.progress.success, run.progress.skipped, run.progress.failed, run.progress.failures, run.progress.skips] : null,
+      run.summary ? [run.summary.success, run.summary.traveling, run.summary.skipped, run.summary.failed, run.summary.conversationIds] : null]),
     markers || {},
     accountContext || null,
   ]);
@@ -2212,14 +2216,90 @@ function readAutomationRawSnapshot() {
 function buildAutomationSnapshot(raw = readAutomationRawSnapshot()) {
   return {
     signature: raw.signature,
-    tasks: raw.tasks.map((task) => ({
-      ...task,
-      manualRunnable: canManuallyRunTask(task),
-      compatible: isTaskCompatible(task),
-      builtinManaged: raw.markers[task.id] === true || raw.markers[task.id] && raw.markers[task.id].managed === true,
-    })),
+    tasks: raw.tasks.map((task) => {
+      const blockingOps = typeof blockingOpsForStandalone === 'function' ? blockingOpsForStandalone(task) : (taskRunsWithoutHostPage(task) ? [] : ['dom.*']);
+      return {
+        ...task,
+        manualRunnable: canManuallyRunTask(task),
+        compatible: isTaskCompatible(task),
+        standaloneRunnable: blockingOps.length === 0,
+        standaloneBlockingOps: blockingOps,
+        hy3KeepAlive: typeof isStandaloneHy3KeepAliveTask === 'function' ? isStandaloneHy3KeepAliveTask(task) : false,
+        builtinManaged: raw.markers[task.id] === true || raw.markers[task.id] && raw.markers[task.id].managed === true,
+      };
+    }),
     runs: raw.runs,
     accountContext: raw.accountContext || { unknown: false, uid: '', scoped: 0, reason: '', degraded: false, degradedReason: '' },
+  };
+}
+
+// 独立模式只改运行时返回的能力子集与协议文案，不改 AUTOMATION_CAPABILITIES 常量，四产品同源。
+function standaloneCapabilityAllowed(item) {
+  if (!item || typeof item !== 'object') return false;
+  const id = String(item.id || '');
+  if (!id || id.startsWith('event.')) return false;
+  const example = Object.assign({ op: id }, item.example && typeof item.example === 'object' ? item.example : {});
+  // account.forEach 本身是独立安全 op，仅带 switch 的旧说明需要收窄为不切换账号。
+  if (id === 'account.forEach') {
+    delete example.switch;
+    delete example.switchAccounts;
+  }
+  return blockingOpsForStandalone({ steps: [example] }).length === 0;
+}
+function standaloneCapabilityItem(item) {
+  if (item.id === 'account.forEach') {
+    return Object.assign({}, item, {
+      descriptionZh: '对全部或指定账号依次执行步骤 不切换客户端登录账号 使用账号备份凭据在云端发送 V3 支持 prepare 只读准备与 condition 筛选',
+      descriptionEn: 'Iterate all or selected accounts without switching the logged-in account. Use account backup credentials for cloud sending. V3 supports read-only prepare steps and a condition.',
+      example: { op: 'account.forEach', accounts: 'all', steps: [{ op: 'session.cloudCreate', message: '1+1=', timeoutMs: 90000 }] },
+    });
+  }
+  if (item.id === 'session.cloudCreate') {
+    return Object.assign({}, item, {
+      descriptionZh: '使用循环账号的备份凭据在云端新建会话并发送一条消息 不切换当前账号 不依赖宿主页面 可选 model 与 timeoutMs 1000–300000 默认 90000 model 省略或 auto 时优先使用有免费额度的模型 没有免费额度时使用积分倍率最低的模型 返回账号 会话 模型与完成状态',
+      descriptionEn: 'Create a cloud conversation and send one message using the current loop account backup credential without switching accounts or needing the host page. Optional model and timeoutMs 1000–300000 (default 90000); when model is omitted or auto, prefers a model with free quota and falls back to the lowest credit multiplier. Returns account, conversation, model and stop status.',
+      example: { op: 'session.cloudCreate', message: '1+1=', timeoutMs: 90000, saveAs: 'receipt' },
+    });
+  }
+  return item;
+}
+function standaloneProtocolText(language, capabilities) {
+  const zh = language !== 'en';
+  const lines = zh ? [
+    '独立应用自动化任务协议',
+    '独立应用没有宿主页面与调试端口 任务只能使用下列不依赖宿主页面的能力',
+    '触发器仅支持 manual 手动运行与 schedule 定时触发 定时支持 interval daily weekly monthly once 使用电脑本地时区 错过不补跑 运行中跳过',
+    '账号循环 account.forEach 不要设置 switch 或 switchAccounts 发送消息使用 session.cloudCreate 与 timeoutMs 不依赖宿主页面 不切换当前登录账号 模型省略或 auto 时优先使用免费额度模型 执行结束后会自动清理本次云端会话',
+    '任务 JSON schemaVersion 3 id 唯一 name 必填 enabled 控制启用 concurrency.policy 只支持 skip variables 是任务初始变量 steps 是主步骤',
+    '已保存的旧任务若包含宿主页面操作 请通过升级为云端发送修复 不要自动改写',
+    '可用能力',
+  ] : [
+    'Standalone app automation task protocol',
+    'The standalone app has no host page or debug port. Tasks may only use the capabilities listed below that do not depend on the host page.',
+    'Triggers support manual and schedule (interval, daily, weekly, monthly, once) in local computer time. Missed or overlapping runs are skipped.',
+    'Do not set switch or switchAccounts on account.forEach. Send messages with session.cloudCreate and timeoutMs. This does not depend on the host page or switch the logged-in account. When model is omitted or auto, a free-quota model is preferred; cloud conversations created by a run are cleaned up automatically afterwards.',
+    'Task JSON uses schemaVersion 3, a unique id, a required name, enabled for lifecycle triggers, concurrency.policy skip, variables, and steps.',
+    'Existing saved tasks with host-page operations can be repaired with Upgrade to cloud sending. Do not rewrite them automatically.',
+    'Available capabilities',
+  ];
+  capabilities.forEach((item) => {
+    lines.push(item.id + ' ' + (zh ? item.zh + ' ' + (item.descriptionZh || '') : item.en + ': ' + (item.descriptionEn || '')));
+    if (item.example) lines.push(JSON.stringify(item.example));
+  });
+  return lines.join('\n');
+}
+function standaloneRepairInfo(task, blockingOps) {
+  const ops = Array.isArray(blockingOps) ? blockingOps : [];
+  if (!STANDALONE_WINDOW || !ops.length) return null;
+  const upgradeable = typeof isStandaloneHy3KeepAliveTask === 'function' && isStandaloneHy3KeepAliveTask(task);
+  return {
+    message: upgradeable
+      ? '该任务可通过升级为云端发送修复 调用 POST /api/automations/hy3-upgrade'
+      : '独立应用不支持此任务 请编辑步骤改用 session.cloudCreate 云端发送 移除宿主页面与会话操作',
+    action: upgradeable ? 'upgrade-cloud-send' : 'edit-task',
+    endpoint: upgradeable ? '/api/automations/hy3-upgrade' : '/api/automations',
+    upgradeable,
+    blockingOps: ops,
   };
 }
 

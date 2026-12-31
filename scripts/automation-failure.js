@@ -18,6 +18,7 @@ const OP_STAGES = {
   'session.sendCurrent': 'prepare_session',
   'session.wait': 'model_call',
   'session.waitReply': 'model_call',
+  'session.cloudCreate': 'model_call',
 };
 
 function normalizeFailureStage(value) {
