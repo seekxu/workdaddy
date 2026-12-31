@@ -64,7 +64,7 @@ function makeSandbox(opts = {}) {
     submitSessConnection(ctxObj, enabled, uids, reqOpts) { calls.submit.push({ ctx: Object.assign({}, ctxObj), enabled, uids: Array.isArray(uids) ? Array.from(uids) : uids, quiet: !!(reqOpts && reqOpts.quiet) }); return Promise.resolve(true); },
     syncSettingsAccounts: () => opts.accounts || [{ uid: 'a' }, { uid: 'b' }], syncSettingsFingerprint: () => opts.fingerprint || 'fp', syncDefaultTargetUids: () => (opts.defaultUids === undefined ? ['a', 'b'] : opts.defaultUids),
     resolveAccountLabel: (account, fallback) => fallback || String((account && account.uid) || ''), canonicalWorkspaceUI: (cwd) => String(cwd || ''), shortWs: (cwd) => String(cwd || ''),
-    isTaskSessionRecordUI: () => false, isSharedPoolEnabledUI: () => !!state.readOnly, Path2D: function Path2D() { this.moveTo = () => {}; this.bezierCurveTo = () => {}; }, MutationObserver: undefined, ResizeObserver: undefined };
+    isTaskSessionRecordUI: (s) => Number(s && s.is_playground) === 1, isSharedPoolEnabledUI: () => !!state.readOnly, Path2D: function Path2D() { this.moveTo = () => {}; this.bezierCurveTo = () => {}; }, MutationObserver: undefined, ResizeObserver: undefined };
   const helperStart = injectSource.indexOf('function panelThemeDarkFromMarkers(');
   const helperEnd = injectSource.indexOf('\nif (typeof module !==', helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart, '连接图颜色主题 helper 源码切片失败');
@@ -128,6 +128,16 @@ test('框选几何：节点正面积相交、账号排除、Bezier 曲线命中�
   const hidden = makeSandbox({ list: [{ id: 's1', title: '会话一', cwd: 'E:\\proj', user_id: 'u1' }, { id: 's2', title: '会话二', cwd: 'E:\\proj', user_id: 'u1' }], accounts: [{ uid: 'a' }, { uid: 'b' }] });
   hidden.readConnLayerState().hidden = { 'session:s1': true }; const model = hidden.__real.connBuildModel.call(hidden); hidden.connModel = model; assert.equal(model.nodes.some((n) => n.kind === 'session' && n.key === 's1'), false, '隐藏会话不进入模型');
   const s2 = model.nodes.find((n) => n.kind === 'session' && n.key === 's2'), hiddenHit = Array.from(hidden.connMarqueeHitGraph(0, s2.y - 1, 900, s2.y + s2.h + 1).nodes); assert.equal(hiddenHit.includes('session:s1'), false); assert.ok(hiddenHit.includes('session:s2'));
+  const tasks = makeSandbox({ list: [{ id: 'task-1', title: '更新内容', cwd: '', is_playground: 1, user_id: 'u1', last_activity_at: 2 }, { id: 'task-2', title: '任务二', cwd: 'E:\\ignored', is_playground: 1, user_id: 'u1', last_activity_at: 1 }, { id: 'sess-1', title: '普通会话', cwd: 'E:\\proj', is_playground: 0, user_id: 'u1', last_activity_at: 3 }], accounts: [{ uid: 'a' }, { uid: 'b' }] });
+  const taskModel = tasks.__real.connBuildModel.call(tasks); tasks.connModel = taskModel;
+  const taskGroup = taskModel.nodes.find((n) => n.kind === 'task' && n.key === '__TASKS__');
+  assert.ok(taskGroup, '任务会话应生成任务组节点而不是被过滤掉');
+  assert.equal(taskGroup.sessions, 2);
+  assert.deepEqual(Array.from(taskGroup.ids), ['task-1', 'task-2']);
+  assert.deepEqual(Array.from(taskModel.nodes.filter((n) => n.kind === 'session' && n.group === '__TASKS__')).map((n) => n.key).sort(), ['task-1', 'task-2']);
+  assert.equal(taskModel.nodes.filter((n) => n.kind === 'session' && n.key === 'sess-1').length, 1);
+  assert.equal(taskModel.edges.filter((e) => e.key === 'task-1').length, 2, '任务会话继承默认同步账号并画出连线');
+  assert.ok(taskModel.order.includes('task:__TASKS__'));
 });
 
 test('框选提交：替换清账号与待确认，空框清空，追加剔除账号并保留原选择', () => {

@@ -82,7 +82,7 @@
         focusList.forEach(function (focus) {
           if (!focus || !focus.id) return;
           related[focus.id] = true;
-          if (focus.kind === 'workspace') {
+          if (focus.kind === 'workspace' || focus.kind === 'task') {
             groups.forEach(function (group) {
               if (String(group.key) !== String(focus.key)) return;
               group.sessions.forEach(function (s) { related['session:' + s.id] = true; });
@@ -91,9 +91,10 @@
             });
           } else if (focus.kind === 'session') {
             groups.forEach(function (group) {
+              var groupKind = group.isTaskGroup ? 'task' : 'workspace';
               group.sessions.forEach(function (s) {
                 if (String(s.id) !== String(focus.key)) return;
-                related['workspace:' + group.key] = true;
+                related[connLayerId(groupKind, group.key)] = true;
                 // 按有效名单高亮：只写了工作区名单的会话继承的是那颗账号，不是「全部账号」。
                 var focusUids = connSessionUids(s, group);
                 if (focusUids === null) related['account:all'] = true;
@@ -102,15 +103,16 @@
             });
           } else if (focus.kind === 'account') {
             groups.forEach(function (group) {
+              var groupKind = group.isTaskGroup ? 'task' : 'workspace';
               var groupUids = connGroupUids(group);
               var groupHit = focus.key === 'all' ? groupUids === null : (groupUids || []).indexOf(focus.key) >= 0;
-              if (groupHit) related['workspace:' + group.key] = true;
+              if (groupHit) related[connLayerId(groupKind, group.key)] = true;
               group.sessions.forEach(function (s) {
                 var sessionUids = connSessionUids(s, group);
                 var hit = focus.key === 'all' ? sessionUids === null : (sessionUids || []).indexOf(focus.key) >= 0;
                 if (!hit) return;
                 related['session:' + s.id] = true;
-                related['workspace:' + group.key] = true;
+                related[connLayerId(groupKind, group.key)] = true;
               });
             });
           }
@@ -220,9 +222,10 @@
       var workspaceIds = [];
       var sessionIds = [];
       groups.forEach(function (group) {
+        var groupKind = group.isTaskGroup ? 'task' : 'workspace';
         if (!query || String(group.label || '').toLowerCase().indexOf(query) >= 0) {
-          workspaceRows.push(row('workspace', group.key, group.label, !state.hidden[connLayerId('workspace', group.key)], accentColors(group.uids)));
-          workspaceIds.push(connLayerId('workspace', group.key));
+          workspaceRows.push(row(groupKind, group.key, group.label, !state.hidden[connLayerId(groupKind, group.key)], accentColors(group.uids)));
+          workspaceIds.push(connLayerId(groupKind, group.key));
         }
         group.sessions.forEach(function (s) {
           var title = String(s.customTitle || s.title || '无标题');

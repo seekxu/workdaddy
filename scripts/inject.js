@@ -24535,7 +24535,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       for (var i = 0; i < list.length; i++) {
         var s = list[i];
         parts.push(String(s.id), String(s.customTitle || s.title || ''), String(s.cwd || ''),
-          String(s.user_id || ''), String(s.last_activity_at || s.updated_at || 0));
+          String(s.user_id || ''), String(s.is_playground || 0), String(s.last_activity_at || s.updated_at || 0));
       }
       var accounts = syncSettingsAccounts().map(function (account) {
         return String(account.uid) + ':' + String(account.nickname || '');
@@ -24641,16 +24641,26 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       return resolveAccountLabel({ uid: uid }, String(uid).slice(0, 6));
     }
     // 一个工作区一段：工作区节点在上，最多 12 条会话跟在下面，按最近活动排序。
+    // 未选择项目的一次性任务（is_playground=1）合并为「任务」组，和会话列表的任务桶一致；
+    // 任务没有工作区级规则，组节点整组连接时按会话 id 批量落 session 规则。
     function connGraphGroups() {
       var list = Array.isArray(sessionsState.list) ? sessionsState.list : [];
       var order = [], map = Object.create(null);
+      var TASKS_KEY = '__TASKS__';
       list.forEach(function (s) {
-        if (isTaskSessionRecordUI(s)) return;
-        var cwd = String(s.cwd || '');
-        var key = canonicalWorkspaceUI(cwd) || cwd || '(未指定空间)';
+        var isTask = isTaskSessionRecordUI(s);
+        var cwd = isTask ? '' : String(s.cwd || '');
+        var key = isTask ? TASKS_KEY : (canonicalWorkspaceUI(cwd) || cwd || '(未指定空间)');
         var group = map[key];
         if (!group) {
-          group = map[key] = {
+          group = map[key] = isTask ? {
+            key: TASKS_KEY,
+            cwd: '',
+            uid: '',
+            label: sessTr('任务'),
+            isTaskGroup: true,
+            sessions: [],
+          } : {
             key: key,
             cwd: cwd,
             uid: String(s.user_id || sessionsState.uid || ''),
@@ -24665,8 +24675,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         group.sessions.sort(function (a, b) {
           return (Number(b.last_activity_at || b.updated_at || 0) || 0) - (Number(a.last_activity_at || a.updated_at || 0) || 0);
         });
-        group.explicit = connGraphWorkspaceExplicit(group.key);
-        group.uids = group.explicit !== undefined ? group.explicit : syncDefaultTargetUids();
+        if (group.isTaskGroup) {
+          // 任务组没有工作区 target；未单独设置目标的会话继续继承默认同步账号，
+          // 组节点展示同口径，整组操作则通过 mode=task + ids 逐条落规则。
+          group.explicit = undefined;
+          group.uids = syncDefaultTargetUids();
+          group.ids = group.sessions.map(function (s) { return String(s.id); });
+        } else {
+          group.explicit = connGraphWorkspaceExplicit(group.key);
+          group.uids = group.explicit !== undefined ? group.explicit : syncDefaultTargetUids();
+        }
         // 不再按工作区截 12 条：图上就是全部会话，卡顿由渲染层次解决而不是藏数据。
         group.sessions.forEach(function (s) { s.__connUids = connGraphSessionExplicit(s); });
       });
@@ -25227,7 +25245,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         focusList.forEach(function (focus) {
           if (!focus || !focus.id) return;
           related[focus.id] = true;
-          if (focus.kind === 'workspace') {
+          if (focus.kind === 'workspace' || focus.kind === 'task') {
             groups.forEach(function (group) {
               if (String(group.key) !== String(focus.key)) return;
               group.sessions.forEach(function (s) { related['session:' + s.id] = true; });
@@ -25236,9 +25254,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             });
           } else if (focus.kind === 'session') {
             groups.forEach(function (group) {
+              var groupKind = group.isTaskGroup ? 'task' : 'workspace';
               group.sessions.forEach(function (s) {
                 if (String(s.id) !== String(focus.key)) return;
-                related['workspace:' + group.key] = true;
+                related[connLayerId(groupKind, group.key)] = true;
                 // 按有效名单高亮：只写了工作区名单的会话继承的是那颗账号，不是「全部账号」。
                 var focusUids = connSessionUids(s, group);
                 if (focusUids === null) related['account:all'] = true;
@@ -25247,15 +25266,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             });
           } else if (focus.kind === 'account') {
             groups.forEach(function (group) {
+              var groupKind = group.isTaskGroup ? 'task' : 'workspace';
               var groupUids = connGroupUids(group);
               var groupHit = focus.key === 'all' ? groupUids === null : (groupUids || []).indexOf(focus.key) >= 0;
-              if (groupHit) related['workspace:' + group.key] = true;
+              if (groupHit) related[connLayerId(groupKind, group.key)] = true;
               group.sessions.forEach(function (s) {
                 var sessionUids = connSessionUids(s, group);
                 var hit = focus.key === 'all' ? sessionUids === null : (sessionUids || []).indexOf(focus.key) >= 0;
                 if (!hit) return;
                 related['session:' + s.id] = true;
-                related['workspace:' + group.key] = true;
+                related[connLayerId(groupKind, group.key)] = true;
               });
             });
           }
@@ -25365,9 +25385,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       var workspaceIds = [];
       var sessionIds = [];
       groups.forEach(function (group) {
+        var groupKind = group.isTaskGroup ? 'task' : 'workspace';
         if (!query || String(group.label || '').toLowerCase().indexOf(query) >= 0) {
-          workspaceRows.push(row('workspace', group.key, group.label, !state.hidden[connLayerId('workspace', group.key)], accentColors(group.uids)));
-          workspaceIds.push(connLayerId('workspace', group.key));
+          workspaceRows.push(row(groupKind, group.key, group.label, !state.hidden[connLayerId(groupKind, group.key)], accentColors(group.uids)));
+          workspaceIds.push(connLayerId(groupKind, group.key));
         }
         group.sessions.forEach(function (s) {
           var title = String(s.customTitle || s.title || '无标题');
@@ -25579,17 +25600,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       var targetOrder = [];
       var frames = [];
       groups.forEach(function (group) {
-        var wsShown = layer.nodeVisible('workspace', group.key, group.label);
+        var groupKind = group.isTaskGroup ? 'task' : 'workspace';
+        var wsShown = layer.nodeVisible(groupKind, group.key, group.label);
         var top = y;
         if (wsShown) {
           var wsUids = connGroupUids(group);
-          nodes.push({
-            kind: 'workspace', key: String(group.key), owner: String(group.uid || ''), cwd: String(group.cwd || ''),
+          var groupNode = {
+            kind: groupKind, key: String(group.key), owner: String(group.uid || ''), cwd: String(group.cwd || ''),
             label: group.label, uids: wsUids, accent: connAccentOf(wsUids), accents: connAccentList(wsUids),
             y: y, h: CONN_WS_H, group: String(group.key), sessions: group.sessions.length,
-          });
-          order.push(connLayerId('workspace', group.key));
-          targetOrder.push(connLayerId('workspace', group.key));
+          };
+          if (group.isTaskGroup) groupNode.ids = (group.ids || []).slice();
+          nodes.push(groupNode);
+          order.push(connLayerId(groupKind, group.key));
+          targetOrder.push(connLayerId(groupKind, group.key));
           y += CONN_WS_H + 2;
         }
         group.sessions.forEach(function (s) {
@@ -25609,7 +25633,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         group.__top = top;
         group.__bottom = Math.max(y, top + 8);
         if (wsShown) {
-          frames.push({ key: String(group.key), top: top - 4, bottom: group.__bottom + 2, sessions: group.sessions.length });
+          frames.push({ key: String(group.key), kind: groupKind, top: top - 4, bottom: group.__bottom + 2, sessions: group.sessions.length });
           y += 8;
         }
       });
@@ -25843,7 +25867,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           });
           return;
         }
-        if (node.kind === 'workspace') {
+        if (node.kind === 'workspace' || node.kind === 'task') {
           model.nodes.forEach(function (item) {
             if (item.kind === 'session' && String(item.group) === String(node.key)) wantSession(item.key);
           });
@@ -26032,6 +26056,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       var attrs = ' data-conn-kind="' + node.kind + '" data-conn-key="' + escAttr(node.key) + '"' +
         ' data-conn-owner="' + escAttr(node.owner || '') + '" data-conn-cwd="' + escAttr(node.cwd || '') + '"' +
         ' data-conn-label="' + escAttr(node.label) + '"' +
+        (node.kind === 'task' ? ' data-conn-ids="' + escAttr((node.ids || []).join(',')) + '"' : '') +
         ' data-conn-uids="' + escAttr(node.uids === null ? 'all' : (node.uids || []).join(',')) + '"';
       if (node.kind === 'account') {
         var color = node.color || '#8c9298';
@@ -26060,7 +26085,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             : '') +
           '</g>';
       }
-      var isWs = node.kind === 'workspace';
+      var isWs = node.kind === 'workspace' || node.kind === 'task';
       var badge = isWs
         ? (lod === 'full' ? String(node.sessions) : '')
         : (lod === 'full' ? (node.uids === null ? sessTr('全部') : String((node.uids || []).length)) : '');
@@ -26117,7 +26142,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       var html = '';
       model.frames.forEach(function (frame) {
         if (frame.bottom < top || frame.top > bottom) return;
-        var dim = !model.layer.nodeRelated('workspace', frame.key);
+        var dim = !model.layer.nodeRelated(frame.kind || 'workspace', frame.key);
         html += '<rect class="wbs-conn-frame' + (dim ? ' is-dim' : '') + '" x="' + (CONN_LEFT_X - 9) + '" y="' + frame.top + '" width="' + (connNodeWidth() + 18) + '" height="' + (frame.bottom - frame.top) + '" rx="13"/>';
       });
       model.nodes.forEach(function (node) {
@@ -26328,7 +26353,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       var out = [];
       connSelectedTargetNodes().forEach(function (node) {
         if (node.kind === 'session') { out.push(String(node.key)); return; }
-        if (node.kind !== 'workspace') return;
+        if (node.kind !== 'workspace' && node.kind !== 'task') return;
         var group = null;
         (connModel && connModel.groups || []).forEach(function (item) {
           if (String(item.key) === String(node.key)) group = item;
@@ -26349,7 +26374,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         ids.forEach(function (id) {
           if (String(id).indexOf('account:') === 0) return;
           var node = model.nodeByKey[id];
-          if (node && (node.kind === 'session' || node.kind === 'workspace')) nodes.push(node);
+          if (node && (node.kind === 'session' || node.kind === 'workspace' || node.kind === 'task')) nodes.push(node);
         });
       }
       var edgeIds = Array.isArray(connEdgeSel) ? connEdgeSel.slice() : [];
@@ -26364,7 +26389,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       var sessionCount = 0;
       var wsCount = 0;
       nodes.forEach(function (node) {
-        if (node.kind === 'workspace') wsCount += 1;
+        if (node.kind === 'workspace' || node.kind === 'task') wsCount += 1;
         else if (node.kind === 'session') sessionCount += 1;
       });
       var label;
@@ -26506,7 +26531,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         lines.push(esc(connGraphClip(target.label, 30)));
         lines.push(esc(names.length ? names.join(' ') : sessTr('没有连接')));
         if (target.explicit) lines.push(esc(sessTr('这一条单独设过 不跟随工作区')));
-      } else if (kind === 'workspace') {
+      } else if (kind === 'workspace' || kind === 'task') {
         lines.push(esc(connGraphClip(target.label, 30)));
         lines.push(esc(String(target.sessions) + ' ' + sessTr('条会话')));
         var wsNames = target.uids === null ? [sessTr('全部账号')] : (target.uids || []).map(function (uid) { return connGraphUidLabel(String(uid)); });
@@ -26595,10 +26620,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       return connFocusIds().filter(function (id) { return id.indexOf('account:') !== 0; });
     }
     function connTargetOf(node) {
-      return {
+      var target = {
         mode: node.kind, key: String(node.key), uid: String(node.owner || ''), cwd: String(node.cwd || ''),
         label: String(node.label || ''), uids: node.uids,
       };
+      if (node.kind === 'task') target.ids = (node.ids || []).slice();
+      return target;
+    }
+    // 任务组节点把整组会话 id 挂在 data-conn-ids 上：点击连线走 mode=task 整组落规则。
+    function connNodeTaskIds(node) {
+      var raw = node && node.getAttribute ? String(node.getAttribute('data-conn-ids') || '') : '';
+      return raw ? raw.split(',').filter(Boolean) : undefined;
     }
     // 这次要落规则的目标：待确认里记着的一串、手里拿的那一个、或目标侧的多选。
     function connPendingTargets() {
@@ -26943,6 +26975,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             return raw === 'all' ? null : raw.split(',').filter(Boolean);
           })(),
         };
+        if (kind === 'task') appendTargetNode.ids = connNodeTaskIds(onNode);
         if (connGraphPending && connGraphPending.action === 'link') {
           var batch = (connGraphPending.targets || []).slice();
           var hitAt = -1;
@@ -27036,6 +27069,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         mode: kind, key: key, uid: onNode.getAttribute('data-conn-owner') || '',
         cwd: onNode.getAttribute('data-conn-cwd') || '', label: label, uids: uids,
       };
+      if (kind === 'task') pickedTarget.ids = connNodeTaskIds(onNode);
       // 账号侧有选中：这就是「连线」的那一下，选中几颗账号就连上几颗。
       // 目标保持账号的选中不动，确认后可以接着 Ctrl 点下一个会话。
       var accUids = connAccSelUids();
@@ -39290,7 +39324,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     '.wbs-conn-node rect{fill:var(--wb-bg-popover,#fff);stroke:var(--wb-border-default,#e5e5e5);stroke-width:1.15;transition:stroke .12s,fill .12s}',
     '.wbs-conn-node:hover rect{stroke:color-mix(in srgb,var(--wbs-theme-accent,#4d6bfe) 55%,var(--wb-border-strong,#a8a8a8))}',
     '.wbs-conn-node:hover{filter:brightness(1.04)}',
-    '.wbs-conn-node.is-workspace rect{fill:color-mix(in srgb,var(--wb-color-text-primary,#1f1f1f) 6%,var(--wb-bg-popover,#fff))}',
+    '.wbs-conn-node.is-workspace rect,.wbs-conn-node.is-task rect{fill:color-mix(in srgb,var(--wb-color-text-primary,#1f1f1f) 6%,var(--wb-bg-popover,#fff))}',
     // 选中不靠换色：加粗描边 + 一圈很淡的外光，外光取这颗账号或这组账号自己的色，
     // 不再统一成主题绿；账号节点整颗按自己的颜色亮起来，颜色始终对得上连线。
     '.wbs-conn-node.is-picked rect{stroke:var(--wb-color-text-primary,#1f1f1f);stroke-width:2}',

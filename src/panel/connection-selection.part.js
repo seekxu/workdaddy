@@ -417,7 +417,7 @@
       for (var i = 0; i < list.length; i++) {
         var s = list[i];
         parts.push(String(s.id), String(s.customTitle || s.title || ''), String(s.cwd || ''),
-          String(s.user_id || ''), String(s.last_activity_at || s.updated_at || 0));
+          String(s.user_id || ''), String(s.is_playground || 0), String(s.last_activity_at || s.updated_at || 0));
       }
       var accounts = syncSettingsAccounts().map(function (account) {
         return String(account.uid) + ':' + String(account.nickname || '');
@@ -523,16 +523,26 @@
       return resolveAccountLabel({ uid: uid }, String(uid).slice(0, 6));
     }
     // 一个工作区一段：工作区节点在上，最多 12 条会话跟在下面，按最近活动排序。
+    // 未选择项目的一次性任务（is_playground=1）合并为「任务」组，和会话列表的任务桶一致；
+    // 任务没有工作区级规则，组节点整组连接时按会话 id 批量落 session 规则。
     function connGraphGroups() {
       var list = Array.isArray(sessionsState.list) ? sessionsState.list : [];
       var order = [], map = Object.create(null);
+      var TASKS_KEY = '__TASKS__';
       list.forEach(function (s) {
-        if (isTaskSessionRecordUI(s)) return;
-        var cwd = String(s.cwd || '');
-        var key = canonicalWorkspaceUI(cwd) || cwd || '(未指定空间)';
+        var isTask = isTaskSessionRecordUI(s);
+        var cwd = isTask ? '' : String(s.cwd || '');
+        var key = isTask ? TASKS_KEY : (canonicalWorkspaceUI(cwd) || cwd || '(未指定空间)');
         var group = map[key];
         if (!group) {
-          group = map[key] = {
+          group = map[key] = isTask ? {
+            key: TASKS_KEY,
+            cwd: '',
+            uid: '',
+            label: sessTr('任务'),
+            isTaskGroup: true,
+            sessions: [],
+          } : {
             key: key,
             cwd: cwd,
             uid: String(s.user_id || sessionsState.uid || ''),
@@ -547,8 +557,16 @@
         group.sessions.sort(function (a, b) {
           return (Number(b.last_activity_at || b.updated_at || 0) || 0) - (Number(a.last_activity_at || a.updated_at || 0) || 0);
         });
-        group.explicit = connGraphWorkspaceExplicit(group.key);
-        group.uids = group.explicit !== undefined ? group.explicit : syncDefaultTargetUids();
+        if (group.isTaskGroup) {
+          // 任务组没有工作区 target；未单独设置目标的会话继续继承默认同步账号，
+          // 组节点展示同口径，整组操作则通过 mode=task + ids 逐条落规则。
+          group.explicit = undefined;
+          group.uids = syncDefaultTargetUids();
+          group.ids = group.sessions.map(function (s) { return String(s.id); });
+        } else {
+          group.explicit = connGraphWorkspaceExplicit(group.key);
+          group.uids = group.explicit !== undefined ? group.explicit : syncDefaultTargetUids();
+        }
         // 不再按工作区截 12 条：图上就是全部会话，卡顿由渲染层次解决而不是藏数据。
         group.sessions.forEach(function (s) { s.__connUids = connGraphSessionExplicit(s); });
       });

@@ -173,17 +173,20 @@
       var targetOrder = [];
       var frames = [];
       groups.forEach(function (group) {
-        var wsShown = layer.nodeVisible('workspace', group.key, group.label);
+        var groupKind = group.isTaskGroup ? 'task' : 'workspace';
+        var wsShown = layer.nodeVisible(groupKind, group.key, group.label);
         var top = y;
         if (wsShown) {
           var wsUids = connGroupUids(group);
-          nodes.push({
-            kind: 'workspace', key: String(group.key), owner: String(group.uid || ''), cwd: String(group.cwd || ''),
+          var groupNode = {
+            kind: groupKind, key: String(group.key), owner: String(group.uid || ''), cwd: String(group.cwd || ''),
             label: group.label, uids: wsUids, accent: connAccentOf(wsUids), accents: connAccentList(wsUids),
             y: y, h: CONN_WS_H, group: String(group.key), sessions: group.sessions.length,
-          });
-          order.push(connLayerId('workspace', group.key));
-          targetOrder.push(connLayerId('workspace', group.key));
+          };
+          if (group.isTaskGroup) groupNode.ids = (group.ids || []).slice();
+          nodes.push(groupNode);
+          order.push(connLayerId(groupKind, group.key));
+          targetOrder.push(connLayerId(groupKind, group.key));
           y += CONN_WS_H + 2;
         }
         group.sessions.forEach(function (s) {
@@ -203,7 +206,7 @@
         group.__top = top;
         group.__bottom = Math.max(y, top + 8);
         if (wsShown) {
-          frames.push({ key: String(group.key), top: top - 4, bottom: group.__bottom + 2, sessions: group.sessions.length });
+          frames.push({ key: String(group.key), kind: groupKind, top: top - 4, bottom: group.__bottom + 2, sessions: group.sessions.length });
           y += 8;
         }
       });
@@ -437,7 +440,7 @@
           });
           return;
         }
-        if (node.kind === 'workspace') {
+        if (node.kind === 'workspace' || node.kind === 'task') {
           model.nodes.forEach(function (item) {
             if (item.kind === 'session' && String(item.group) === String(node.key)) wantSession(item.key);
           });
@@ -626,6 +629,7 @@
       var attrs = ' data-conn-kind="' + node.kind + '" data-conn-key="' + escAttr(node.key) + '"' +
         ' data-conn-owner="' + escAttr(node.owner || '') + '" data-conn-cwd="' + escAttr(node.cwd || '') + '"' +
         ' data-conn-label="' + escAttr(node.label) + '"' +
+        (node.kind === 'task' ? ' data-conn-ids="' + escAttr((node.ids || []).join(',')) + '"' : '') +
         ' data-conn-uids="' + escAttr(node.uids === null ? 'all' : (node.uids || []).join(',')) + '"';
       if (node.kind === 'account') {
         var color = node.color || '#8c9298';
@@ -654,7 +658,7 @@
             : '') +
           '</g>';
       }
-      var isWs = node.kind === 'workspace';
+      var isWs = node.kind === 'workspace' || node.kind === 'task';
       var badge = isWs
         ? (lod === 'full' ? String(node.sessions) : '')
         : (lod === 'full' ? (node.uids === null ? sessTr('全部') : String((node.uids || []).length)) : '');
@@ -711,7 +715,7 @@
       var html = '';
       model.frames.forEach(function (frame) {
         if (frame.bottom < top || frame.top > bottom) return;
-        var dim = !model.layer.nodeRelated('workspace', frame.key);
+        var dim = !model.layer.nodeRelated(frame.kind || 'workspace', frame.key);
         html += '<rect class="wbs-conn-frame' + (dim ? ' is-dim' : '') + '" x="' + (CONN_LEFT_X - 9) + '" y="' + frame.top + '" width="' + (connNodeWidth() + 18) + '" height="' + (frame.bottom - frame.top) + '" rx="13"/>';
       });
       model.nodes.forEach(function (node) {
@@ -922,7 +926,7 @@
       var out = [];
       connSelectedTargetNodes().forEach(function (node) {
         if (node.kind === 'session') { out.push(String(node.key)); return; }
-        if (node.kind !== 'workspace') return;
+        if (node.kind !== 'workspace' && node.kind !== 'task') return;
         var group = null;
         (connModel && connModel.groups || []).forEach(function (item) {
           if (String(item.key) === String(node.key)) group = item;
@@ -943,7 +947,7 @@
         ids.forEach(function (id) {
           if (String(id).indexOf('account:') === 0) return;
           var node = model.nodeByKey[id];
-          if (node && (node.kind === 'session' || node.kind === 'workspace')) nodes.push(node);
+          if (node && (node.kind === 'session' || node.kind === 'workspace' || node.kind === 'task')) nodes.push(node);
         });
       }
       var edgeIds = Array.isArray(connEdgeSel) ? connEdgeSel.slice() : [];
@@ -958,7 +962,7 @@
       var sessionCount = 0;
       var wsCount = 0;
       nodes.forEach(function (node) {
-        if (node.kind === 'workspace') wsCount += 1;
+        if (node.kind === 'workspace' || node.kind === 'task') wsCount += 1;
         else if (node.kind === 'session') sessionCount += 1;
       });
       var label;
@@ -1100,7 +1104,7 @@
         lines.push(esc(connGraphClip(target.label, 30)));
         lines.push(esc(names.length ? names.join(' ') : sessTr('没有连接')));
         if (target.explicit) lines.push(esc(sessTr('这一条单独设过 不跟随工作区')));
-      } else if (kind === 'workspace') {
+      } else if (kind === 'workspace' || kind === 'task') {
         lines.push(esc(connGraphClip(target.label, 30)));
         lines.push(esc(String(target.sessions) + ' ' + sessTr('条会话')));
         var wsNames = target.uids === null ? [sessTr('全部账号')] : (target.uids || []).map(function (uid) { return connGraphUidLabel(String(uid)); });
@@ -1189,10 +1193,17 @@
       return connFocusIds().filter(function (id) { return id.indexOf('account:') !== 0; });
     }
     function connTargetOf(node) {
-      return {
+      var target = {
         mode: node.kind, key: String(node.key), uid: String(node.owner || ''), cwd: String(node.cwd || ''),
         label: String(node.label || ''), uids: node.uids,
       };
+      if (node.kind === 'task') target.ids = (node.ids || []).slice();
+      return target;
+    }
+    // 任务组节点把整组会话 id 挂在 data-conn-ids 上：点击连线走 mode=task 整组落规则。
+    function connNodeTaskIds(node) {
+      var raw = node && node.getAttribute ? String(node.getAttribute('data-conn-ids') || '') : '';
+      return raw ? raw.split(',').filter(Boolean) : undefined;
     }
     // 这次要落规则的目标：待确认里记着的一串、手里拿的那一个、或目标侧的多选。
     function connPendingTargets() {
@@ -1537,6 +1548,7 @@
             return raw === 'all' ? null : raw.split(',').filter(Boolean);
           })(),
         };
+        if (kind === 'task') appendTargetNode.ids = connNodeTaskIds(onNode);
         if (connGraphPending && connGraphPending.action === 'link') {
           var batch = (connGraphPending.targets || []).slice();
           var hitAt = -1;
@@ -1630,6 +1642,7 @@
         mode: kind, key: key, uid: onNode.getAttribute('data-conn-owner') || '',
         cwd: onNode.getAttribute('data-conn-cwd') || '', label: label, uids: uids,
       };
+      if (kind === 'task') pickedTarget.ids = connNodeTaskIds(onNode);
       // 账号侧有选中：这就是「连线」的那一下，选中几颗账号就连上几颗。
       // 目标保持账号的选中不动，确认后可以接着 Ctrl 点下一个会话。
       var accUids = connAccSelUids();

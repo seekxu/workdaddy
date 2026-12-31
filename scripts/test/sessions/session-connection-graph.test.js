@@ -40,7 +40,7 @@ function graphSandbox() {
     connFocusToggle: (id) => { const next = box.focus.slice(); const at = next.indexOf(id); if (at >= 0) next.splice(at, 1); else next.push(id); box.focus = next; },
     connFocusRange: (order, a, b) => { box.focus = order.slice(Math.min(a, b), Math.max(a, b) + 1); },
     submitSessConnection: (target, enabled, uids, opts) => {
-      box.submits.push({ key: target.key, mode: target.mode, enabled, uids, quiet: !!(opts && opts.quiet) });
+      box.submits.push({ key: target.key, mode: target.mode, ids: target.ids, enabled, uids, quiet: !!(opts && opts.quiet) });
       return Promise.resolve(typeof box.submitHandler === 'function' ? box.submitHandler(target, enabled, uids, opts) : true);
     },
   };
@@ -268,6 +268,31 @@ test('图层聚焦按有效名单高亮：继承工作区就亮工作区账号�
   rel = related([{ id: 'session:s4', kind: 'session', key: 's4' }]);
   assert.equal(rel('account', 'all'), true, '显式全部账号不被工作区收窄');
   assert.equal(rel('account', 'uid-a'), false);
+});
+
+test('任务组节点连线按 mode=task 携带整组会话 id 提交', async () => {
+  const box = graphSandbox();
+  box.connModel = {
+    nodeByKey: {
+      'task:__TASKS__': { kind: 'task', key: '__TASKS__', label: '任务', uids: ['uid-a'], ids: ['task-1', 'task-2'], y: 0, h: 28 },
+      'account:uid-b': { kind: 'account', key: 'uid-b', y: 30, h: 28 },
+    },
+    accY: { 'uid-a': 0, 'uid-b': 30 }, allY: 60, accX: 600,
+  };
+  const taskNode = nodeTarget('task', {
+    'data-conn-key': '__TASKS__', 'data-conn-label': '任务', 'data-conn-uids': 'uid-a', 'data-conn-ids': 'task-1,task-2',
+  });
+  click(box, taskNode);
+  click(box, accountNode('uid-b'));
+  assert.equal(box.connGraphPending.targets[0].mode, 'task');
+  assert.deepEqual(Array.from(box.connGraphPending.targets[0].ids), ['task-1', 'task-2']);
+  box.apply();
+  await tick();
+  assert.equal(box.submits.length, 1);
+  assert.equal(box.submits[0].mode, 'task');
+  assert.equal(box.submits[0].key, '__TASKS__');
+  assert.deepEqual(Array.from(box.submits[0].ids), ['task-1', 'task-2']);
+  assert.deepEqual(Array.from(box.submits[0].uids), ['uid-a', 'uid-b']);
 });
 
 test('只读、产品隔离与重注入的关键源码契约', () => {

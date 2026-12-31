@@ -1484,7 +1484,7 @@
     '.wbs-conn-node rect{fill:var(--wb-bg-popover,#fff);stroke:var(--wb-border-default,#e5e5e5);stroke-width:1.15;transition:stroke .12s,fill .12s}',
     '.wbs-conn-node:hover rect{stroke:color-mix(in srgb,var(--wbs-theme-accent,#4d6bfe) 55%,var(--wb-border-strong,#a8a8a8))}',
     '.wbs-conn-node:hover{filter:brightness(1.04)}',
-    '.wbs-conn-node.is-workspace rect{fill:color-mix(in srgb,var(--wb-color-text-primary,#1f1f1f) 6%,var(--wb-bg-popover,#fff))}',
+    '.wbs-conn-node.is-workspace rect,.wbs-conn-node.is-task rect{fill:color-mix(in srgb,var(--wb-color-text-primary,#1f1f1f) 6%,var(--wb-bg-popover,#fff))}',
     // 选中不靠换色：加粗描边 + 一圈很淡的外光，外光取这颗账号或这组账号自己的色，
     // 不再统一成主题绿；账号节点整颗按自己的颜色亮起来，颜色始终对得上连线。
     '.wbs-conn-node.is-picked rect{stroke:var(--wb-color-text-primary,#1f1f1f);stroke-width:2}',
