@@ -266,11 +266,12 @@ async function inspectClientData(layout, options = {}) {
   const result = {
     readOnly: true, bytes: 0, files: 0, incomplete: false,
     transcripts: { bytes: 0, files: 0 }, ancillary: { bytes: 0, files: 0 },
-    roots: [],
+    topEntries: [], roots: [],
   };
   const cacheRoots = options.cache && options.cache.roots && typeof options.cache.roots === 'object'
     ? options.cache.roots : null;
   const nextCacheRoots = {};
+  const topMap = new Map();
   const limit = createFsLimiter(48);
   const state = { incomplete: false };
   for (const spec of layout.clientDataRoots || []) {
@@ -313,15 +314,32 @@ async function inspectClientData(layout, options = {}) {
     result.ancillary.bytes += Number(node.ab) || 0;
     result.ancillary.files += Number(node.af) || 0;
     if (node.inc) result.incomplete = true;
+    if (node.d && typeof node.d === 'object') {
+      for (const name of Object.keys(node.d)) {
+        const child = node.d[name];
+        const bytes = Number(child && child.b) || 0;
+        if (bytes <= 0) continue;
+        const previous = topMap.get(name);
+        topMap.set(name, {
+          name,
+          bytes: (previous ? previous.bytes : 0) + bytes,
+          files: (previous ? previous.files : 0) + (Number(child && child.f) || 0),
+        });
+      }
+    }
     result.roots.push(rootResult);
   }
   if (state.incomplete) result.incomplete = true;
+  result.topEntries = Array.from(topMap.values())
+    .sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name))
+    .slice(0, 5);
   if (options.cache) options.cache.roots = nextCacheRoots;
   return result;
 }
 
 function scanLogFiles(dataDir, options = {}) {
   const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const includeCurrent = options.includeCurrent !== false;
   const auxMaxAgeDays = Number.isFinite(options.auxMaxAgeDays) && options.auxMaxAgeDays >= 0
     ? options.auxMaxAgeDays : LOG_AUX_MAX_AGE_DAYS;
   const auxMaxAgeMs = auxMaxAgeDays * 86400000;
@@ -346,6 +364,7 @@ function scanLogFiles(dataDir, options = {}) {
     totalBytes += item.bytes;
     totalFiles++;
     if (rotated) items.push(item);
+    else if (includeCurrent && item.bytes > 0) items.push(item);
   }
   const updateDir = path.join(dataDir, 'update');
   let updateEntries = [];
@@ -377,9 +396,16 @@ function runLogCleanup(dataDir, options = {}) {
     try {
       const stat = fs.lstatSync(item.file);
       if (!stat.isFile() || stat.isSymbolicLink()) { result.skipped++; continue; }
-      fs.unlinkSync(item.file);
-      result.removed++;
-      result.removedBytes += item.bytes;
+      if (item.kind === 'current') {
+        // 当前日志仍被 daemon/启动器追加写入：清空内容而不是删除文件，避免句柄失效。
+        fs.truncateSync(item.file, 0);
+        result.removed++;
+        result.removedBytes += stat.size;
+      } else {
+        fs.unlinkSync(item.file);
+        result.removed++;
+        result.removedBytes += item.bytes;
+      }
     } catch (_) { result.skipped++; }
   }
   return result;
@@ -689,6 +715,8 @@ function createStorageUsageService(options = {}) {
           cleanableFiles: data.cleanableFiles || 0,
           totalBytes: data.bytes || 0,
           totalFiles: data.files || 0,
+          protectedBytes: data.protectedBytes || 0,
+          recentBytes: data.recentBytes || 0,
           incomplete: !!data.incomplete,
           listTruncated: !!data.listTruncated,
           items: Array.isArray(data.cleanableItems) ? data.cleanableItems.slice(0, PREVIEW_ITEMS_LIMIT) : [],
@@ -700,7 +728,7 @@ function createStorageUsageService(options = {}) {
       }
     },
     logs: async () => {
-      const plan = scanLogFiles(dataDir, { now: now() });
+      const plan = scanLogFiles(dataDir, { now: now(), includeCurrent: true });
       return {
         data: {
           bytes: plan.totalBytes, files: plan.totalFiles,
@@ -850,7 +878,7 @@ function createStorageUsageService(options = {}) {
     previewLogCleanup() {
       const cached = cachedPreview('logs');
       if (cached) return cached;
-      const plan = planLogCleanup(dataDir, { now: now() });
+      const plan = planLogCleanup(dataDir, { now: now(), includeCurrent: true });
       return {
         items: plan.items.map((item) => ({ bytes: item.bytes, modifiedAt: item.modifiedAt, kind: item.kind })),
         cleanableCount: plan.cleanableCount,
@@ -861,7 +889,7 @@ function createStorageUsageService(options = {}) {
       };
     },
     runLogCleanup() {
-      const result = runLogCleanup(dataDir, { now: now() });
+      const result = runLogCleanup(dataDir, { now: now(), includeCurrent: true });
       cleanupState.logs = {
         at: now(), removed: result.removed, removedBytes: result.removedBytes, skipped: result.skipped,
       };
@@ -931,7 +959,8 @@ function createStorageUsageService(options = {}) {
       const result = { skipped: '', logs: null, backups: null };
       let changed = false;
       if (logsEnabled) {
-        const logsResult = runLogCleanup(dataDir, { now: currentMs });
+        // 自动清理只处理旧轮转日志和过期更新日志，保留正在写入的 daemon/启动器日志。
+        const logsResult = runLogCleanup(dataDir, { now: currentMs, includeCurrent: false });
         result.logs = logsResult;
         cleanupState.logs = {
           at: currentMs, removed: logsResult.removed, removedBytes: logsResult.removedBytes, skipped: logsResult.skipped,

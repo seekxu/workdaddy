@@ -10,7 +10,7 @@ const RETENTION_DAYS = 7;
 const MAX_DEPTH = 64;
 const SCAN_CONCURRENCY = 48;
 const SCAN_CHUNK = 64;
-const SCAN_CACHE_VERSION = 1;
+const SCAN_CACHE_VERSION = 2;
 const SCAN_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 
 function scanCacheFile(dataDir, profile) {
@@ -44,11 +44,12 @@ function readScanCache(dataDir, profile, roots, cutoff) {
         if (!Number.isFinite(item.bytes) || item.bytes < 0 || !Number.isFinite(item.files) || item.files < 0) continue;
         const old = item.old === true;
         const safe = item.safe === true;
+        const protectedEntry = item.protected === true;
         const signature = typeof item.signature === 'string' ? item.signature : '';
         if (old && safe && !signature) continue;
         entries.set(`${item.r}:${item.name}`, {
           name: item.name, r: item.r, m, bytes: item.bytes, files: item.files,
-          old, safe, modifiedAt, signature,
+          old, safe, protected: protectedEntry, modifiedAt, signature,
         });
       }
     }
@@ -65,7 +66,7 @@ function writeScanCache(dataDir, profile, roots, cutoff, entries) {
       cutoff,
       entries: Array.from(entries.values()).map((item) => ({
         name: item.name, r: item.r, m: item.m, bytes: item.bytes, files: item.files,
-        old: item.old === true, safe: item.safe === true,
+        old: item.old === true, safe: item.safe === true, protected: item.protected === true,
         modifiedAt: item.modifiedAt, signature: item.signature || '',
       })),
     };
@@ -209,7 +210,9 @@ async function assertRoot(locations) {
 async function scanEntry(file, cutoff, depth = 0, needSignature = true, limit = (task) => Promise.resolve().then(task)) {
   if (depth > MAX_DEPTH) throw new Error('临时文件目录层级过深');
   const stat = await limit(() => fs.promises.lstat(file));
-  let safe = !stat.isSymbolicLink() && !/^(?:workbuddy|codebuddy)-update(?:-|$)/i.test(path.basename(file));
+  const updaterCache = /^(?:workbuddy|codebuddy)-update(?:-|$)/i.test(path.basename(file));
+  let safe = !stat.isSymbolicLink() && !updaterCache;
+  let protectedEntry = updaterCache;
   let bytes = stat.isFile() ? stat.size : 0;
   let files = stat.isFile() ? 1 : 0;
   const oldSelf = stat.mtimeMs < cutoff;
@@ -229,6 +232,7 @@ async function scanEntry(file, cutoff, depth = 0, needSignature = true, limit = 
         files += child.files;
         old = old && child.old;
         safe = safe && child.safe;
+        protectedEntry = protectedEntry || !!child.protected;
         if (sigNeeded) parts.push([batch[i], child.signature]);
       }
     }
@@ -239,7 +243,7 @@ async function scanEntry(file, cutoff, depth = 0, needSignature = true, limit = 
       signature = digest.digest('hex');
     }
     return {
-      bytes, files, old, safe, modifiedAt: Math.round(Number(stat.mtimeMs) || 0),
+      bytes, files, old, safe, protected: protectedEntry, modifiedAt: Math.round(Number(stat.mtimeMs) || 0),
       mtimeMs: Number(stat.mtimeMs) || 0, signature,
     };
   } else if (!stat.isFile() || stat.nlink !== 1) safe = false;
@@ -248,7 +252,7 @@ async function scanEntry(file, cutoff, depth = 0, needSignature = true, limit = 
     signature = crypto.createHash('sha256').update([stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs].join(':')).digest('hex');
   }
   return {
-    bytes, files, old, safe, modifiedAt: Math.round(Number(stat.mtimeMs) || 0),
+    bytes, files, old, safe, protected: protectedEntry, modifiedAt: Math.round(Number(stat.mtimeMs) || 0),
     mtimeMs: Number(stat.mtimeMs) || 0, signature,
   };
 }
@@ -264,7 +268,26 @@ async function assertSystemRoot(rootPath) {
 }
 
 async function scan(locations, roots, cutoff, options = {}) {
-  const result = { bytes: 0, files: 0, cleanableBytes: 0, cleanableFiles: 0, incomplete: false, entries: [] };
+  const result = {
+    bytes: 0, files: 0, cleanableBytes: 0, cleanableFiles: 0,
+    protectedBytes: 0, protectedFiles: 0, recentBytes: 0, recentFiles: 0,
+    incomplete: false, entries: [],
+  };
+  const countTopEntry = (entry) => {
+    result.bytes += entry.bytes;
+    result.files += entry.files;
+    if (entry.safe && entry.old) {
+      result.cleanableBytes += entry.bytes;
+      result.cleanableFiles += entry.files;
+      result.entries.push(entry);
+    } else if (entry.protected) {
+      result.protectedBytes += entry.bytes;
+      result.protectedFiles += entry.files;
+    } else {
+      result.recentBytes += entry.bytes;
+      result.recentFiles += entry.files;
+    }
+  };
   const limit = createScanLimiter(SCAN_CONCURRENCY);
   const useCache = options.useScanCache === true;
   const cachedEntries = useCache ? readScanCache(options.dataDir, options.profile, roots, cutoff) : null;
@@ -328,33 +351,21 @@ async function scan(locations, roots, cutoff, options = {}) {
       for (const name of batch) {
         const cached = cachedInBatch.get(name);
         if (cached) {
-          result.bytes += cached.bytes;
-          result.files += cached.files;
-          if (cached.old && cached.safe) {
-            result.cleanableBytes += cached.bytes;
-            result.cleanableFiles += cached.files;
-            result.entries.push({
-              name, root: root.path, kind: root.kind, filter: root.filter,
-              bytes: cached.bytes, files: cached.files, old: true, safe: true,
-              modifiedAt: cached.modifiedAt, signature: cached.signature,
-            });
-          }
+          countTopEntry({
+            name, root: root.path, kind: root.kind, filter: root.filter,
+            bytes: cached.bytes, files: cached.files, old: !!cached.old, safe: !!cached.safe,
+            protected: !!cached.protected, modifiedAt: cached.modifiedAt || 0, signature: cached.signature || '',
+          });
           nextCacheEntries.set(`${rootIndex}:${name}`, cached);
           continue;
         }
         const item = scannedByName.get(name);
         if (!item || item.error) { result.incomplete = true; continue; }
         const entry = item.entry;
-        result.bytes += entry.bytes;
-        result.files += entry.files;
-        if (entry.safe && entry.old) {
-          result.cleanableBytes += entry.bytes;
-          result.cleanableFiles += entry.files;
-          result.entries.push({ name, root: root.path, kind: root.kind, filter: root.filter, ...entry });
-        }
+        countTopEntry({ name, root: root.path, kind: root.kind, filter: root.filter, ...entry });
         nextCacheEntries.set(`${rootIndex}:${name}`, {
           name, r: rootIndex, m: entry.mtimeMs || entry.modifiedAt || 0, bytes: entry.bytes, files: entry.files,
-          old: !!entry.old, safe: !!entry.safe, modifiedAt: entry.modifiedAt || 0,
+          old: !!entry.old, safe: !!entry.safe, protected: !!entry.protected, modifiedAt: entry.modifiedAt || 0,
           signature: entry.signature || '',
         });
       }

@@ -10,6 +10,7 @@
     "test": "node --test --test-timeout=120000",
     "test:native": "node tools/ci/run-native-tests.js",
     "build:bundles": "node tools/build/build-bundles.js",
+    "build:bundles:watch": "node --watch-path=src/daemon --watch-path=src/panel tools/build/build-bundles.js",
     "check": "node tools/ci/check-bundles.js && node tools/ci/check-release-config.js && node tools/ci/check-package-files.js && node tools/ci/check-build-matrix.js && node tools/ci/check-test-inventory.js && node tools/ci/check-i18n.js",
     "verify": "npm run check && npm run check:powershell && npm test && npm run test:native",
     "check:powershell": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/check-powershell.ps1",

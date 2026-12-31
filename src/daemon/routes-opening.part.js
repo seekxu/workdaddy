@@ -1194,6 +1194,24 @@ function handleApi(req, res) {
     }).catch((error) => json(res, 500, { ok: false, error: error && error.message || '清理临时文件失败 请重试' }));
   }
 
+  if (req.method === 'POST' && p === '/api/storage/open-client-dir') {
+    try {
+      const root = storageUsage && storageUsage.layout && Array.isArray(storageUsage.layout.clientDataRoots)
+        ? storageUsage.layout.clientDataRoots.find((item) => item && item.key === 'dataRoot' && item.path)
+        : null;
+      const dir = root ? path.resolve(root.path) : '';
+      if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+        return json(res, 404, { ok: false, error: '未找到客户端数据目录' });
+      }
+      if (IS_WIN) spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref();
+      else if (IS_LINUX) spawn('xdg-open', [dir], { detached: true, stdio: 'ignore' }).unref();
+      else spawn('open', [dir], { detached: true, stdio: 'ignore' }).unref();
+      return json(res, 200, { ok: true });
+    } catch (error) {
+      return json(res, 500, { ok: false, error: (error && error.message) || '无法打开客户端数据目录' });
+    }
+  }
+
   if (req.method === 'GET' && p === '/api/client-launch-settings') {
     return json(res, 200, { ok: true, ...readClientLaunchSettings(DATA_DIR, PROFILE.id, process.platform) });
   }

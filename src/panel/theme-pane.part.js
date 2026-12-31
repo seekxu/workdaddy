@@ -269,7 +269,8 @@
                 '<span class="wbs-storage-row-sub wbs-storage-client-detail" id="wbs-storage-client-detail"></span></span>' +
                 '<span class="wbs-storage-row-size" id="wbs-storage-client-val">计算中</span>' +
                 '<button type="button" class="wbs-storage-retry" id="wbs-storage-client-retry" style="display:none">重试</button>' +
-                '<button type="button" class="wbs-storage-link" id="wbs-storage-goto-sessions" aria-label="前往会话页管理会话" title="客户端数据为只读统计 会话请在会话页管理">去会话页</button>' +
+                '<button type="button" class="wbs-storage-link" id="wbs-storage-open-client-dir" aria-label="打开客户端数据目录" title="在文件管理器中查看官方客户端数据目录">打开目录</button>' +
+                '<button type="button" class="wbs-storage-link" id="wbs-storage-goto-sessions" aria-label="前往会话页管理会话" title="客户端数据为只读统计 会话转录请在会话页管理">去会话页</button>' +
               '</li>' +
           '</ul>' +
           '<div class="wbs-storage-auto" id="wbs-storage-auto">' +
@@ -566,6 +567,7 @@
       var clientVal = card.querySelector('#wbs-storage-client-val');
       var clientRetry = card.querySelector('#wbs-storage-client-retry');
       var gotoBtn = card.querySelector('#wbs-storage-goto-sessions');
+      var openClientDirBtn = card.querySelector('#wbs-storage-open-client-dir');
       var pollTimer = null;
       var autoTimer = null;
       var refreshBusy = false;
@@ -719,7 +721,16 @@
         setText(clientVal, size(data.bytes));
         var transcripts = data.transcripts || {};
         var ancillary = data.ancillary || {};
-        setText(clientDetail, wbsCleanupTr('会话转录 ' + size(transcripts.bytes) + ' 附属数据 ' + size(ancillary.bytes)));
+        var detailText = wbsCleanupTr('会话转录 ' + size(transcripts.bytes) + ' 客户端程序与缓存 ' + size(ancillary.bytes));
+        var topEntries = Array.isArray(data.topEntries) ? data.topEntries : [];
+        if (clientDetail) {
+          clientDetail.textContent = detailText;
+          clientDetail.title = topEntries.length
+            ? wbsCleanupTr('主要占用 ') + topEntries.slice(0, 4).map(function (item) {
+              return String(item.name || '') + ' ' + size(item.bytes);
+            }).join(' ')
+            : '';
+        }
         showRetry(clientRetry, false);
       }
       function hideBreakdown() {
@@ -841,8 +852,16 @@
           return;
         }
         setText(r.val, size(data.bytes));
-        var line = wbsCleanupTr('可清理 ' + size(data.cleanableBytes) + ' 共 ' + (Number(data.cleanableCount) || 0) + ' 项');
+        var cleanableBytes = Number(data.cleanableBytes) || 0;
+        var cleanableCount = Number(data.cleanableCount) || 0;
+        var totalFiles = Number(data.files) || 0;
+        var line = wbsCleanupTr('可清理 ' + size(cleanableBytes) + ' 共 ' + cleanableCount + ' 项');
+        if (totalFiles > 0) line += wbsCleanupTr(' 总计 ' + totalFiles + ' 个文件');
         if (row.kind === 'temp') {
+          var protectedBytes = Number(data.protectedBytes) || 0;
+          var recentBytes = Number(data.recentBytes) || 0;
+          if (protectedBytes > 0) line += wbsCleanupTr(' 保留客户端更新缓存 ' + size(protectedBytes));
+          if (recentBytes > 0) line += wbsCleanupTr(' 未满 ' + (Number(data.retentionDays) || 7) + ' 天保留 ' + size(recentBytes));
           if (data.incomplete) line += wbsCleanupTr(' 统计不完整 无法读取的项目将保留');
           if (data.pending) line += wbsCleanupTr(' 已安排下次启动清理');
           var last = data.lastResult;
@@ -850,11 +869,25 @@
             line += wbsCleanupTr(' 上次清理 释放 ' + size(last.removedBytes));
             if (Number(last.skippedEntries) > 0) line += wbsCleanupTr(' 跳过 ' + Number(last.skippedEntries) + ' 个');
           }
+        } else if (row.kind === 'backups') {
+          var retainedParts = [];
+          var poolBytes = Number(data.pool && data.pool.bytes) || 0;
+          var modelBytes = Number(data.models && data.models.bytes) || 0;
+          var recoveryBytes = Number(data.sync && data.sync.recoveryBytes) || 0;
+          if (poolBytes > 0) retainedParts.push('恢复备份 ' + size(poolBytes) + ' 保留');
+          if (recoveryBytes > 0) retainedParts.push('待恢复同步备份 ' + size(recoveryBytes) + ' 保留');
+          if (modelBytes > 0) retainedParts.push('模型 ' + size(modelBytes) + ' 保留');
+          if (retainedParts.length) line += ' ' + wbsCleanupTr(retainedParts.join(' '));
+          line += lastResultText(data.lastResult);
         } else {
           line += lastResultText(data.lastResult);
         }
         setText(r.sub, line);
-        if (r.clean) r.clean.disabled = false;
+        var hasCleanable = cleanableCount > 0 || cleanableBytes > 0;
+        if (r.clean) {
+          r.clean.disabled = !hasCleanable;
+          r.clean.title = hasCleanable ? '' : wbsCleanupTr('暂无可清理项');
+        }
         showRetry(r.retry, false);
       }
       function renderRows() {
@@ -897,12 +930,12 @@
         var endpoint = kind === 'logs' ? '/api/storage/logs/cleanup'
           : kind === 'backups' ? '/api/storage/backups/cleanup'
           : '/api/storage/client-temp/cleanup';
-        var label = kind === 'logs' ? '清理旧日志' : kind === 'backups' ? '清理旧备份' : '清理临时文件';
-        var emptyText = kind === 'logs' ? '没有可清理的旧日志'
+        var label = kind === 'logs' ? '清理日志' : kind === 'backups' ? '清理旧备份' : '清理临时文件';
+        var emptyText = kind === 'logs' ? '没有可清理的日志'
           : kind === 'backups' ? '没有可清理的旧备份 共享池备份和模型备份保留不清理'
           : '没有可清理的临时项目';
-        var itemPrefix = kind === 'logs' ? '旧日志 ' : kind === 'backups' ? '旧备份 ' : '临时项目 ';
-        var failText = kind === 'logs' ? '清理旧日志失败 请重试'
+        var itemPrefix = kind === 'logs' ? '日志文件 ' : kind === 'backups' ? '旧备份 ' : '临时项目 ';
+        var failText = kind === 'logs' ? '清理日志失败 请重试'
           : kind === 'backups' ? '清理旧备份失败 请重试' : '清理临时文件失败 请重试';
         // 行内按钮常态文案为「清理」 结束后沿用点击前文案 避免覆盖英文环境译文
         var original = (button.textContent || '').trim() || wbsCleanupTr('清理');
@@ -935,7 +968,7 @@
           });
           var lines;
           if (kind === 'logs') {
-            lines = [wbsCleanupTr('仅清理旧轮转日志和过期更新日志'), wbsCleanupTr('本次可清理 ' + count + ' 项 共 ' + size(bytes))];
+            lines = [wbsCleanupTr('清空当前日志并清理旧轮转日志和过期更新日志'), wbsCleanupTr('本次可清理 ' + count + ' 项 共 ' + size(bytes))];
           } else if (kind === 'backups') {
             lines = [wbsCleanupTr('保留待恢复的备份和最近一份同步备份 其余已结束或超过 30 天的旧备份会被清理'), wbsCleanupTr('本次可清理 ' + count + ' 项 共 ' + size(bytes))];
           } else {
@@ -960,7 +993,7 @@
                 var freed = size(done && done.removedBytes);
                 var skipped = Number(done && done.skipped) || 0;
                 var suffix = skipped > 0 ? ' 跳过 ' + skipped + ' 个' : '';
-                var noun = kind === 'logs' ? '个旧日志' : kind === 'backups' ? '个旧备份' : '个临时项目';
+                var noun = kind === 'logs' ? '个日志文件' : kind === 'backups' ? '个旧备份' : '个临时项目';
                 toast(wbsCleanupTr('已清理 ' + removed + ' ' + noun + ' 释放 ' + freed + suffix), false, root);
                 button.disabled = false;
                 button.textContent = original;
@@ -1007,6 +1040,13 @@
       });
       if (gotoBtn) gotoBtn.addEventListener('click', function () {
         if (typeof switchTab === 'function') switchTab('sessions');
+      });
+      if (openClientDirBtn) openClientDirBtn.addEventListener('click', function () {
+        api('/api/storage/open-client-dir', { method: 'POST' }).then(function (result) {
+          if (!result || result.ok === false) throw new Error((result && result.error) || '无法打开客户端数据目录');
+        }).catch(function (error) {
+          toast((error && error.message) || wbsCleanupTr('无法打开客户端数据目录'), true, root);
+        });
       });
       registerDisposer(function () {
         disposed = true;

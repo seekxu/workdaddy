@@ -58,6 +58,7 @@ test('measureTree 不跟随符号链接，inspectClientData 只读分类', async
   const layout = storageUsage.resolveStorageLayout({ dataDir: path.join(shared, 'profiles', 'workbuddy-cn'), profile: { ...WB, dataRoot: clientRoot }, platform: 'win32', sharedDataDir: shared });
   const result = await storageUsage.inspectClientData(layout);
   assert.equal(result.readOnly, true); assert.equal(result.files, 6); assert.equal(result.bytes, 215); assert.deepEqual(plain(result.transcripts), { bytes: 185, files: 5 }); assert.deepEqual(plain(result.ancillary), { bytes: 30, files: 1 });
+  assert.equal(result.topEntries[0].name, 'projects'); assert.equal(result.topEntries[0].bytes, 150); assert.equal(result.topEntries.some((item) => item.name === 'linked'), false, '顶层占用明细不带符号链接');
 });
 
 test('日志与同步备份清理：匿名预览、保留份数与待恢复备份', (t) => {
@@ -67,9 +68,10 @@ test('日志与同步备份清理：匿名预览、保留份数与待恢复备�
   const external = tempDir(t); touch(path.join(external, 'keep.bin'), 70, old); assert.equal(linkDir(external, path.join(dataDir, 'link.log.old')), true);
   const service = storageUsage.createStorageUsageService({ dataDir, profile: WB, platform: 'win32', sharedDataDir: dataDir, now: () => now });
   const plan = service.previewLogCleanup();
-  assert.equal(plan.cleanableCount, 5); assert.equal(plan.cleanableBytes, 1500); assert.equal(plan.totalFiles, 7);
-  assert.deepEqual(plain(service.runLogCleanup()), { removed: 5, removedBytes: 1500, skipped: 0 });
+  assert.equal(plan.cleanableCount, 6); assert.equal(plan.cleanableBytes, 2500); assert.equal(plan.totalFiles, 7);
+  assert.deepEqual(plain(service.runLogCleanup()), { removed: 6, removedBytes: 2500, skipped: 0 });
   for (const kept of ['daemon.log', 'notes.txt', 'update/update-debug.log']) assert.equal(fs.existsSync(path.join(dataDir, kept)), true);
+  assert.equal(fs.statSync(path.join(dataDir, 'daemon.log')).size, 0, '当前日志只清空内容，不删除正在写入的文件');
   for (const gone of ['daemon.log.1', 'daemon.log.2', 'daemon.log.old', 'daemon.log.bak', 'update/apply.log']) assert.equal(fs.existsSync(path.join(dataDir, gone)), false);
   assert.equal(fs.existsSync(path.join(external, 'keep.bin')), true);
   const backupRoot = path.join(dataDir, 'session-sync-backups');
@@ -92,7 +94,10 @@ test('客户端临时文件按产品前缀扫描、匿名预览并按 7 天截�
   for (const [name, bytes, mtime, dir] of sysEntries) { const full = path.join(sys, name); if (dir) { touch(path.join(full, 'cache.bin'), bytes, mtime); fs.utimesSync(full, mtime, mtime); } else touch(full, bytes, mtime); }
   const codeProfile = { id: 'codebuddy-cn', kind: 'codebuddy' };
   const code = await clientTemp.inspectClientTemp(dataDir, codeProfile, 'win32', { systemTempDir: sys });
-  assert.equal(code.bytes, 2450); assert.equal(code.files, 4); assert.equal(code.cleanableCount, 2); assert.equal(code.cleanableBytes, 1250); assert.doesNotMatch(JSON.stringify(code), /codebuddy-old|workbuddy-old|Setup\.exe/);
+  assert.equal(code.bytes, 2450); assert.equal(code.files, 4); assert.equal(code.cleanableCount, 2); assert.equal(code.cleanableBytes, 1250);
+  assert.equal(code.protectedBytes, 900, '官方客户端更新缓存单独计为受保护占用');
+  assert.equal(code.recentBytes, 300, '未满保留期的临时文件单独计为近期占用');
+  assert.doesNotMatch(JSON.stringify(code), /codebuddy-old|workbuddy-old|Setup\.exe/);
   const wb = await clientTemp.inspectClientTemp(dataDir, WB, 'win32', { systemTempDir: sys }); assert.equal(wb.bytes, 700); assert.equal(wb.cleanableCount, 1);
   const root = path.join(dataDir, 'client-tmp', 'workbuddy-cn');
   touch(path.join(root, 'old-a', 'x.bin'), 300, old); fs.utimesSync(path.join(root, 'old-a'), old, old); touch(path.join(root, 'old-b.bin'), 200, new Date(now - 8 * DAY)); touch(path.join(root, 'fresh.bin'), 900, fresh);
@@ -146,8 +151,8 @@ test('存储统计服务后台扫描、缓存与清理刷新对应分类', async
   assert.equal(initial.refreshing, true); assert.equal(initial.categories.logs.scanning, true); assert.equal(initial.categories.clientTemp.scanning, true);
   await service.refresh();
   const overview = plain(service.getOverview({})); assert.equal(overview.refreshing, false); assert.deepEqual(overview.disk, { totalBytes: 4096000, freeBytes: 1638400 });
-  assert.equal(overview.categories.logs.cleanableCount, 1); assert.equal(overview.categories.logs.cleanableBytes, 9); assert.equal(overview.categories.backups.cleanableCount, 1); assert.equal(overview.categories.backups.sync.recoveryCount, 1);
-  assert.equal(overview.categories.clientData.readOnly, true); assert.equal(overview.categories.clientTemp.cleanableBytes, 50); assert.equal(service.previewLogCleanup().cleanableBytes, 9); assert.equal(service.previewSyncBackupCleanup().cleanableCount, 1);
+  assert.equal(overview.categories.logs.cleanableCount, 2); assert.equal(overview.categories.logs.cleanableBytes, 12); assert.equal(overview.categories.backups.cleanableCount, 1); assert.equal(overview.categories.backups.sync.recoveryCount, 1);
+  assert.equal(overview.categories.clientData.readOnly, true); assert.equal(overview.categories.clientTemp.cleanableBytes, 50); assert.equal(service.previewLogCleanup().cleanableBytes, 12); assert.equal(service.previewSyncBackupCleanup().cleanableCount, 1);
   fs.writeFileSync(path.join(clientRoot, 'projects', 'a.jsonl'), Buffer.alloc(180, 4));
   await service.refresh('clientData');
   assert.equal(plain(service.getOverview()).categories.clientData.bytes, 200, '手动刷新必须绕过父目录 mtime 缓存重新统计原地增长的文件');
@@ -155,7 +160,7 @@ test('存储统计服务后台扫描、缓存与清理刷新对应分类', async
   service.getOverview({ refresh: true });
   await service.refresh('clientData');
   assert.equal(plain(service.getOverview()).categories.clientData.bytes, 240, '刷新入口同样不能复用旧缓存');
-  assert.deepEqual(plain(service.runLogCleanup()), { removed: 1, removedBytes: 9, skipped: 0 }); assert.equal(service.runSyncBackupCleanup().removed, 1);
+  assert.deepEqual(plain(service.runLogCleanup()), { removed: 2, removedBytes: 12, skipped: 0 }); assert.equal(service.runSyncBackupCleanup().removed, 1);
   await service.refresh();
   const after = plain(service.getOverview({}));
   assert.equal(after.categories.logs.cleanableCount, 0); assert.equal(after.categories.backups.cleanableCount, 0); assert.equal(after.categories.backups.sync.recoveryCount, 1);
@@ -220,16 +225,16 @@ function uiEl() {
 }
 function overviewFixture(overrides = {}) {
   const base = {
-    clientTemp: { supported: true, scanning: false, updatedAt: NOW_UI, pending: false, bytes: 4 * MB, cleanableBytes: MB, cleanableCount: 1, cleanableItems: [], lastResult: null, retentionDays: 7, files: 3, error: null },
+    clientTemp: { supported: true, scanning: false, updatedAt: NOW_UI, pending: false, bytes: 4 * MB, cleanableBytes: MB, cleanableCount: 1, protectedBytes: 2 * MB, recentBytes: MB, cleanableItems: [], lastResult: null, retentionDays: 7, files: 3, error: null },
     logs: { bytes: 5 * MB, files: 10, cleanableBytes: 2 * MB, cleanableCount: 2, scanning: false, updatedAt: NOW_UI, error: null },
-    backups: { bytes: 7 * MB, files: 20, cleanableBytes: 3 * MB, cleanableCount: 3, scanning: false, updatedAt: NOW_UI, error: null },
-    clientData: { bytes: 9 * MB, files: 30, transcripts: { bytes: 6 * MB, files: 20 }, ancillary: { bytes: 3 * MB, files: 10 }, readOnly: true, scanning: false, updatedAt: NOW_UI, error: null },
+    backups: { bytes: 7 * MB, files: 20, cleanableBytes: 3 * MB, cleanableCount: 3, sync: { recoveryBytes: 0 }, pool: { bytes: 2 * MB, files: 2 }, models: { bytes: MB, files: 1 }, scanning: false, updatedAt: NOW_UI, error: null },
+    clientData: { bytes: 9 * MB, files: 30, transcripts: { bytes: 6 * MB, files: 20 }, ancillary: { bytes: 3 * MB, files: 10 }, topEntries: [{ name: 'binaries', bytes: 2 * MB, files: 4 }, { name: 'plugins', bytes: MB, files: 2 }], readOnly: true, scanning: false, updatedAt: NOW_UI, error: null },
   };
   const categories = {}; for (const key of Object.keys(base)) categories[key] = { ...base[key], ...(overrides[key] || {}) };
   return { ok: true, profile: { id: 'workbuddy-cn', kind: 'workbuddy' }, updatedAt: overrides.updatedAt === undefined ? NOW_UI : overrides.updatedAt, refreshing: overrides.refreshing === true, cleanableBytes: overrides.cleanableBytes === undefined ? 6 * MB : overrides.cleanableBytes, disk: overrides.disk === undefined ? { totalBytes: 100 * MB, freeBytes: 40 * MB } : overrides.disk, autoCleanup: overrides.autoCleanup === undefined ? { logs: false, backups: false, lastRunDate: '' } : overrides.autoCleanup, categories };
 }
 function uiHarness(options = {}) {
-  const ids = ['wbs-storage-card', 'wbs-storage-refresh', 'wbs-storage-total', 'wbs-storage-split', 'wbs-storage-disk', 'wbs-storage-auto', 'wbs-storage-auto-logs', 'wbs-storage-auto-backups', 'wbs-storage-breakdown', 'wbs-storage-bar', 'wbs-storage-seg-temp', 'wbs-storage-seg-logs', 'wbs-storage-seg-backups', 'wbs-storage-seg-client', 'wbs-storage-status', 'wbs-storage-client-data', 'wbs-storage-client-status', 'wbs-storage-client-detail', 'wbs-storage-client-val', 'wbs-storage-client-retry', 'wbs-storage-goto-sessions'];
+  const ids = ['wbs-storage-card', 'wbs-storage-refresh', 'wbs-storage-total', 'wbs-storage-split', 'wbs-storage-disk', 'wbs-storage-auto', 'wbs-storage-auto-logs', 'wbs-storage-auto-backups', 'wbs-storage-breakdown', 'wbs-storage-bar', 'wbs-storage-seg-temp', 'wbs-storage-seg-logs', 'wbs-storage-seg-backups', 'wbs-storage-seg-client', 'wbs-storage-status', 'wbs-storage-client-data', 'wbs-storage-client-status', 'wbs-storage-client-detail', 'wbs-storage-client-val', 'wbs-storage-client-retry', 'wbs-storage-goto-sessions', 'wbs-storage-open-client-dir'];
   const elements = {}, rows = {}; for (const id of ids) elements[id] = uiEl();
   for (const kind of ['temp', 'logs', 'backups']) {
     const row = rows[kind] = { row: uiEl(), sub: uiEl(), val: uiEl(), retry: uiEl(), clean: uiEl() };
@@ -267,19 +272,45 @@ test('存储占用卡渲染合计与分段，三类清理先预览再确认', as
   await flush();
   const autoCall = apiCalls(h, '/api/storage/auto-cleanup')[0];
   assert.deepEqual(autoCall.body, { logs: true, backups: false });
-  assert.equal(h.calls.api[0].url, '/api/storage/overview'); assert.equal(h.elements['wbs-storage-total'].textContent, '25.0 MB'); assert.equal(h.elements['wbs-storage-split'].textContent, 'WorkDaddy 管理数据 16.0 MB 官方客户端 9.0 MB'); assert.equal(h.elements['wbs-storage-disk'].textContent, '磁盘剩余 40.0 MB 共 100.0 MB 已用 60%'); assert.equal(h.rows.temp.sub.textContent, '可清理 1.0 MB 共 1 项'); assert.equal(h.elements['wbs-storage-client-status'].textContent, '只读统计'); assert.equal(h.elements['wbs-storage-client-detail'].textContent, '会话转录 6.0 MB 附属数据 3.0 MB');
+  assert.equal(h.calls.api[0].url, '/api/storage/overview'); assert.equal(h.elements['wbs-storage-total'].textContent, '25.0 MB'); assert.equal(h.elements['wbs-storage-split'].textContent, 'WorkDaddy 管理数据 16.0 MB 官方客户端 9.0 MB'); assert.equal(h.elements['wbs-storage-disk'].textContent, '磁盘剩余 40.0 MB 共 100.0 MB 已用 60%');
+  assert.equal(h.rows.temp.sub.textContent, '可清理 1.0 MB 共 1 项 总计 3 个文件 保留客户端更新缓存 2.0 MB 未满 7 天保留 1.0 MB');
+  assert.equal(h.rows.logs.sub.textContent, '可清理 2.0 MB 共 2 项 总计 10 个文件');
+  assert.equal(h.rows.backups.sub.textContent, '可清理 3.0 MB 共 3 项 总计 20 个文件 恢复备份 2.0 MB 保留 模型 1.0 MB 保留');
+  assert.equal(h.elements['wbs-storage-client-status'].textContent, '只读统计'); assert.equal(h.elements['wbs-storage-client-detail'].textContent, '会话转录 6.0 MB 客户端程序与缓存 3.0 MB');
+  assert.match(h.elements['wbs-storage-client-detail'].title, /binaries 2\.0 MB/);
   h.elements['wbs-storage-goto-sessions'].click(); assert.deepEqual(h.calls.tabs, ['sessions'], '客户端数据只读，按钮只负责跳转会话页');
+  h.elements['wbs-storage-open-client-dir'].click(); await flush(); assert.deepEqual(apiCalls(h, '/api/storage/open-client-dir').map((item) => item.method), ['POST']);
   assert.equal(h.elements['wbs-storage-seg-temp'].style.width, '16.00%'); assert.equal(h.elements['wbs-storage-seg-logs'].style.width, '20.00%'); assert.equal(h.elements['wbs-storage-seg-backups'].style.width, '28.00%'); assert.equal(h.elements['wbs-storage-seg-client'].style.width, '36.00%');
   h.rows.logs.clean.click(); await flush();
   assert.equal(h.rows.logs.clean.textContent, '清理'); assert.deepEqual(apiCalls(h, '/api/storage/logs/cleanup')[0].body, { preview: true });
   const logConfirm = h.calls.confirms[0];
-  assert.equal(logConfirm.title, '清理旧日志'); assert.deepEqual(Array.from(logConfirm.lines), ['仅清理旧轮转日志和过期更新日志', '本次可清理 12 项 共 2.0 MB']); assert.equal(logConfirm.list[0].title, '旧日志 1'); assert.equal(logConfirm.listMore, '仅列出前 1 个 共 12 个');
+  assert.equal(logConfirm.title, '清理日志'); assert.deepEqual(Array.from(logConfirm.lines), ['清空当前日志并清理旧轮转日志和过期更新日志', '本次可清理 12 项 共 2.0 MB']); assert.equal(logConfirm.list[0].title, '日志文件 1'); assert.equal(logConfirm.listMore, '仅列出前 1 个 共 12 个');
   logConfirm.onCancel(); assert.equal(apiCalls(h, '/api/storage/logs/cleanup').length, 1);
   h.rows.logs.clean.click(); await flush(); h.calls.confirms[1].onConfirm(); await flush();
-  assert.deepEqual(apiCalls(h, '/api/storage/logs/cleanup').filter((item) => item.body.confirm === true)[0].body, { confirm: true }); assert.deepEqual(h.calls.toasts[0], { msg: '已清理 2 个旧日志 释放 2.0 MB', isError: false }); assert.equal(h.calls.api[h.calls.api.length - 1].url, '/api/storage/overview?refresh=1');
+  assert.deepEqual(apiCalls(h, '/api/storage/logs/cleanup').filter((item) => item.body.confirm === true)[0].body, { confirm: true }); assert.deepEqual(h.calls.toasts[0], { msg: '已清理 2 个日志文件 释放 2.0 MB', isError: false }); assert.equal(h.calls.api[h.calls.api.length - 1].url, '/api/storage/overview?refresh=1');
   h.rows.backups.clean.click(); await flush(); assert.deepEqual(apiCalls(h, '/api/storage/backups/cleanup')[0].body, { preview: true, keepCount: 1, maxAgeDays: 30 });
   h.rows.temp.clean.click(); await flush(); assert.deepEqual(apiCalls(h, '/api/storage/client-temp/cleanup')[0].body, { preview: true }); assert.equal(h.calls.confirms[3].title, '清理临时文件'); assert.equal(h.calls.confirms[3].lines[2], '本次可清理 12 项 共 2.0 MB');
   h.calls.confirms[3].onConfirm(); await flush(); assert.deepEqual(h.calls.toasts[1], { msg: '已清理 2 个临时项目 释放 2.0 MB 跳过 1 个', isError: false });
+});
+
+test('没有可清理项时清理按钮禁用并展示保留原因', async () => {
+  const h = uiHarness({ onApi: (request) => {
+    if (request.url === '/api/storage/overview' || request.url.startsWith('/api/storage/overview')) {
+      return overviewFixture({
+        clientTemp: { bytes: 600 * MB, files: 32, cleanableBytes: 0, cleanableCount: 0, protectedBytes: 580 * MB, recentBytes: 20 * MB, retentionDays: 7 },
+        logs: { bytes: 100 * 1024, files: 4, cleanableBytes: 100 * 1024, cleanableCount: 4 },
+        backups: { bytes: 0.4 * MB, files: 3, cleanableBytes: 0, cleanableCount: 0, pool: { bytes: 0.4 * MB, files: 3 }, models: { bytes: 0, files: 0 }, sync: { recoveryBytes: 0 } },
+      });
+    }
+    return { ok: true };
+  } });
+  h.sandbox.wireStorageUsage(); await flush();
+  assert.equal(h.rows.temp.clean.disabled, true);
+  assert.equal(h.rows.temp.clean.title, '暂无可清理项');
+  assert.match(h.rows.temp.sub.textContent, /总计 32 个文件 保留客户端更新缓存 580\.0 MB 未满 7 天保留 20\.0 MB/);
+  assert.equal(h.rows.logs.clean.disabled, false);
+  assert.equal(h.rows.backups.clean.disabled, true);
+  assert.match(h.rows.backups.sub.textContent, /恢复备份 0\.4 MB 保留/);
 });
 
 test('后台刷新轮询、自动刷新与单项重试可恢复，销毁清理定时器', async () => {
@@ -343,7 +374,7 @@ test('临时文件与存储清理路由校验参数并位于统一鉴权之后',
   out = await callRoute(stub, { method: 'POST', path: '/api/storage/client-temp/cleanup', body: { confirm: true } }); assert.equal(out.body.removed, 1);
   out = await callRoute(routeStubs({ runClientTempCleanup: () => Promise.reject(new Error('')) }), { method: 'POST', path: '/api/storage/client-temp/cleanup', body: { confirm: true } }); assert.equal(out.code, 500); assert.equal(out.body.error, '清理临时文件失败 请重试');
   const authPos = daemonSource.indexOf('if (!isApiRequestAuthorized(req, p)) {'); assert.ok(authPos > 0);
-  for (const route of ["req.method === 'GET' && p === '/api/client-temp'", "req.method === 'POST' && p === '/api/client-temp'", "req.method === 'GET' && p === '/api/storage/overview'", "req.method === 'POST' && p === '/api/storage/auto-cleanup'", "req.method === 'POST' && p === '/api/storage/client-temp/cleanup'", "req.method === 'POST' && p === '/api/storage/logs/cleanup'", "req.method === 'POST' && p === '/api/storage/backups/cleanup'"]) assert.ok(daemonSource.indexOf(route) > authPos, '路由必须位于统一鉴权之后: ' + route);
+  for (const route of ["req.method === 'GET' && p === '/api/client-temp'", "req.method === 'POST' && p === '/api/client-temp'", "req.method === 'GET' && p === '/api/storage/overview'", "req.method === 'POST' && p === '/api/storage/auto-cleanup'", "req.method === 'POST' && p === '/api/storage/client-temp/cleanup'", "req.method === 'POST' && p === '/api/storage/logs/cleanup'", "req.method === 'POST' && p === '/api/storage/backups/cleanup'", "req.method === 'POST' && p === '/api/storage/open-client-dir'"]) assert.ok(daemonSource.indexOf(route) > authPos, '路由必须位于统一鉴权之后: ' + route);
   const publicList = daemonSource.match(/const PUBLIC_API_PATHS = new Set\(\[([\s\S]*?)\]\);/); assert.doesNotMatch(publicList[1], /\/api\/client-temp|\/api\/storage/, '新增接口不能进入公开免 token 名单');
 });
 

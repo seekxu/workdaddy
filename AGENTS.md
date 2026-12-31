@@ -11,6 +11,56 @@
 - 发布说明只放在 `docs/releases/v<版本>.md`，历史发布说明不修改。
 - 工作流里的示例标签（如 `.github/workflows/cnb-mirror.yml` 的 `(e.g. v1.8.0)`）只是占位提示，发版时不需要改。
 
+## 本地调试启动（看界面）
+
+**仅在用户明确要求“本地启动/启动本地看看界面”时才执行本节流程；改完代码默认只做构建和测试，不要自动启动窗口。** 启动前先 `npm run build:bundles`，再按下面步骤启动本地源码版窗口；不要直接用真实数据目录跑第二个 daemon（会和已安装实例抢端口/锁/token）。
+
+```powershell
+# 1) 准备隔离的临时数据目录（复制账号与基础配置，不动真实 %APPDATA%\WorkDaddy）
+$root = Join-Path $env:TEMP 'opencode\workdaddy-local-test'
+$data = Join-Path $root 'data'
+if (Test-Path $root) { Remove-Item $root -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $data | Out-Null
+$src = Join-Path $env:APPDATA 'WorkDaddy'
+foreach ($name in @('meta.json','workbuddy-target.json','current-theme.json','mask.json','background-blur.json','window-size.json')) {
+  $p = Join-Path $src $name
+  if (Test-Path $p) { Copy-Item $p (Join-Path $data $name) -Force }
+}
+foreach ($dir in @('accounts','themes')) {
+  $p = Join-Path $src $dir
+  if (Test-Path $p) { Copy-Item $p (Join-Path $data $dir) -Recurse -Force }
+}
+
+# 2) 启动源码 daemon（默认端口 47840，避开已安装版本的 47832）
+$repo = 'D:\LB\LbProject\workdaddy'
+$env:WBSWITCH_DATA_DIR = $data
+$env:WBSWITCH_PORT = '47840'
+$env:WBSWITCH_PROFILE = 'workbuddy-cn'
+$env:WBSWITCH_APP_DIR = $repo
+$daemon = Start-Process -FilePath 'node' -ArgumentList 'scripts/daemon.js' -WorkingDirectory $repo -WindowStyle Hidden -PassThru
+Set-Content (Join-Path $root 'daemon.pid') $daemon.Id
+# 轮询直到 /api/about 返回 ok（首次启动约 3~6 秒）
+$deadline = (Get-Date).AddSeconds(25)
+$about = $null
+while (-not $about -and (Get-Date) -lt $deadline) {
+  Start-Sleep -Milliseconds 300
+  try {
+    $token = (Get-Content (Join-Path $data '.api-token') -Raw -ErrorAction Stop).Trim()
+    $about = Invoke-RestMethod -Uri 'http://127.0.0.1:47840/api/about' -Headers @{ 'X-WorkDaddy-Token' = $token } -TimeoutSec 2
+  } catch { $about = $null }
+}
+if (-not $about) { throw '本地 daemon 在规定时间内未就绪，请查看临时数据目录 daemon.log' }
+
+# 3) 打开独立应用窗口
+node scripts/standalone-window.js --port 47840 --data-dir $data --icon scripts/WorkDaddy.ico --profile workbuddy-cn
+```
+
+- 需要看特定产品时改 `$env:WBSWITCH_PROFILE` 和 `--profile`（`workbuddy-cn` / `workbuddy-ai` / `codebuddy-cn` / `codebuddy-intl`）。
+- 调试时频繁改 `src/` 可另开终端运行 `npm run build:bundles:watch`，保存后自动重建 `scripts/daemon.js` / `scripts/inject.js`，无需反复手动执行；重建本身约 0.2 秒。
+- 临时目录只隔离 WorkDaddy 账号/配置；官方 `workbuddy.db` 仍直接读取，测试中删除分组、会话等操作会真实修改本机官方数据。
+- 结束调试：关闭应用窗口后，执行 `Stop-Process -Id (Get-Content (Join-Path $root 'daemon.pid')) -Force`，再删除临时目录 `Remove-Item $root -Recurse -Force`；不要关闭已安装的 WorkDaddy 实例。
+- 如果 `scripts/standalone-window.js` 一直占着当前终端（它需要等待置顶窗口辅助脚本），可另开终端做其他操作；关闭窗口后该辅助进程会退出。
+
 ## 发布新版本步骤
 
 以把版本从 `A.B.C` 升级到 `X.Y.Z` 为例：

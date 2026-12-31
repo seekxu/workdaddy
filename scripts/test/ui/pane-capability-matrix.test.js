@@ -204,6 +204,6 @@ test('立即休眠已下线，会话结束后自动睡眠不依赖运行中会�
   const wireEnd = injectSource.indexOf('function wireClientLaunchSettings() {', wireStart);
   const wire = injectSource.slice(wireStart, wireEnd);
   assert.ok(wire.includes('openStorageConfirm(row.kind, r.clean)') && wire.includes('function openStorageConfirm(kind, button)'));
-  for (const copy of ['仅清理 7 天未修改的临时项目 保留近期文件和更新缓存', '仅清理旧轮转日志和过期更新日志', '保留待恢复的备份和最近一份同步备份 其余已结束或超过 30 天的旧备份会被清理']) assert.ok(wire.includes(copy));
+  for (const copy of ['仅清理 7 天未修改的临时项目 保留近期文件和更新缓存', '清空当前日志并清理旧轮转日志和过期更新日志', '保留待恢复的备份和最近一份同步备份 其余已结束或超过 30 天的旧备份会被清理']) assert.ok(wire.includes(copy));
   assert.equal((wire.match(/function openStorageConfirm/g) || []).length, 1);
 });

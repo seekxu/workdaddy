@@ -190,6 +190,7 @@ npm run build:win           # Windows 完整发布包
 - CodeBuddy CLI 插件安装器的 JSON 写入接入 `replaceFileWithRetry`，修复 Windows 并发测试中的偶发 rename EPERM
 - 登录弹窗新增“导入本机已登录”快速入口，登录前预判客户端状态以跳过无意义重启
 - 存储占用拆分 WorkDaddy 管理数据与官方客户端数据，补充磁盘百分比与日志/旧备份每日自动清理开关
+- 存储占用明确区分可清理与保留项：临时文件单列客户端更新缓存与未满保留期占用，运行日志手动清理可清空当前日志，备份与模型单列待恢复备份/模型保留占用，客户端数据展示会话转录、程序与缓存及主要占用目录并支持打开官方数据目录
 - 发布工作流拆分独立 `build-windows` job，`release` 仅收集制品并发布；macOS 未获取 runner 时仅重建 macOS 并复用上次 Linux/Windows 制品
 - 新增真实面板 headless 冒烟测试 `scripts/test/ui/panel-smoke.test.js`
 - 统一程序图标为 `scripts/WorkDaddy.ico`，去掉文件名中的版本号
