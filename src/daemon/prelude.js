@@ -70,6 +70,7 @@ const {
   releaseAssetPrefixesFor,
   linuxDebPrefixesFor,
   parseChecksums,
+  verifyRuntimeProtected,
   verifySha256,
   validateAssetUrl,
   UPDATE_ATTEMPT_TIMEOUT_MS,

@@ -63,3 +63,4 @@
 - `docs/releases/vX.Y.Z.md` 使用三级标题或缺少 `## 更新`/`## 修复`：`release-notes.js` / Release 流水线失败。
 - tag 名必须是 `vX.Y.Z`，且与 `DAEMON_VERSION` 完全一致。
 - 面板标题断言硬编码了版本号，发版时必须同步更新 `panel-smoke.test.js`。
+- Windows Runtime 轻量包不包含启动器/内置 Node/更新脚本/图标；构建会把这些保护文件的 SHA-256 写入 `package-manifest.json`，发布流水线汇总到 `update-manifest.json`，客户端发现与本地不一致会自动改用完整 Setup 包，发版时不要手工绕过这一步。

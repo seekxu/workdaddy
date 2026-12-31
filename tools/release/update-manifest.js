@@ -52,7 +52,25 @@ function expectedAssetNames(version) {
   return manifestSlots(String(version || '')).map((slot) => slot.name);
 }
 
-function buildUpdateManifest({ version, files } = {}) {
+function normalizeRuntimeGuard(guard) {
+  if (!guard || typeof guard !== 'object' || Array.isArray(guard)) return null;
+  if (Number(guard.schema) !== 1) return null;
+  if (!guard.files || typeof guard.files !== 'object' || Array.isArray(guard.files)) return null;
+  const files = {};
+  for (const rel of Object.keys(guard.files)) {
+    const value = String(guard.files[rel] == null ? '' : guard.files[rel]).trim().toLowerCase();
+    if (!rel || /[^\x20-\x7e]/.test(rel) || rel.split('/').some((part) => !part || part === '.' || part === '..') || !/^[a-f0-9]{64}$/.test(value)) {
+      return null;
+    }
+    files[rel] = value;
+  }
+  if (!Object.keys(files).length) return null;
+  const iconSha256 = guard.iconSha256 == null ? '' : String(guard.iconSha256).trim().toLowerCase();
+  if (iconSha256 && !/^[a-f0-9]{64}$/.test(iconSha256)) return null;
+  return { schema: 1, files, iconSha256 };
+}
+
+function buildUpdateManifest({ version, files, runtimeGuards } = {}) {
   const value = String(version == null ? '' : version).trim();
   if (!VERSION_PATTERN.test(value)) throw new Error(`版本号无效: ${value || '(缺失)'}`);
   const byName = new Map();
@@ -71,6 +89,11 @@ function buildUpdateManifest({ version, files } = {}) {
     if (!products[slot.productId]) products[slot.productId] = {};
     if (!products[slot.productId][slot.platform]) products[slot.productId][slot.platform] = {};
     products[slot.productId][slot.platform][slot.slot] = { ...file };
+    if (slot.platform === 'windows' && slot.slot === 'runtime' && runtimeGuards) {
+      const guard = normalizeRuntimeGuard(runtimeGuards[slot.name]);
+      if (!guard) throw new Error(`轻量更新保护清单缺失或无效: ${slot.name}`);
+      products[slot.productId].windows.runtimeProtected = guard;
+    }
     matched += 1;
   }
   if (!matched) throw new Error(`没有找到与版本 ${value} 匹配的发布资产`);
@@ -95,9 +118,14 @@ function sha256File(filePath) {
 // 从目录里挑出该版本的发布资产并生成清单。可以传多个目录（CI 里 Windows /
 // Linux / macOS 产物分别在不同目录）；目录里可以有构建中间产物，只认
 // manifestSlots 列出的文件名；返回写入路径与清单对象。
-function generateManifestFromDir({ version, dir, dirs, outFile } = {}) {
+function generateManifestFromDir({ version, dir, dirs, outFile, runtimeGuards, runtimeGuardFile } = {}) {
   const value = String(version == null ? '' : version).trim();
   if (!VERSION_PATTERN.test(value)) throw new Error(`版本号无效: ${value || '(缺失)'}`);
+  let guards = runtimeGuards;
+  if (!guards && runtimeGuardFile) {
+    guards = JSON.parse(fs.readFileSync(path.resolve(String(runtimeGuardFile)), 'utf8'));
+    if (!guards || typeof guards !== 'object' || Array.isArray(guards)) throw new Error('轻量更新保护清单格式无效');
+  }
   const directories = (Array.isArray(dirs) ? dirs : []).concat(dir ? [dir] : [])
     .map((item) => path.resolve(String(item || '')))
     .filter(Boolean);
@@ -115,7 +143,7 @@ function generateManifestFromDir({ version, dir, dirs, outFile } = {}) {
       files.push({ name, size: stat.size, sha256: sha256File(filePath) });
     }
   }
-  const manifest = buildUpdateManifest({ version: value, files });
+  const manifest = buildUpdateManifest({ version: value, files, runtimeGuards: guards });
   const firstDir = directories[0];
   const target = outFile ? path.resolve(String(outFile)) : path.join(firstDir, MANIFEST_ASSET);
   fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -131,6 +159,7 @@ function parseArgs(argv) {
     if (flag === '--version' && value !== undefined) { options.version = value; i++; }
     else if (flag === '--dir' && value !== undefined) { options.dirs.push(value); i++; }
     else if (flag === '--out' && value !== undefined) { options.outFile = value; i++; }
+    else if (flag === '--runtime-guard' && value !== undefined) { options.runtimeGuardFile = value; i++; }
     else if (flag === '--expected-count') { options.expectedCount = true; }
     else throw new Error(`未知或缺失参数: ${flag}`);
   }
@@ -154,7 +183,7 @@ function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (!options.version || !options.dirs.length) {
-    console.error('用法: node tools/release/update-manifest.js --version <x.y.z[.w]> --dir <发布目录> [--dir <另一目录> ...] [--out <清单路径>]');
+    console.error('用法: node tools/release/update-manifest.js --version <x.y.z[.w]> --dir <发布目录> [--dir <另一目录> ...] [--runtime-guard <保护文件清单.json>] [--out <清单路径>]');
     return 2;
   }
   try {
@@ -178,6 +207,7 @@ module.exports = {
   manifestSlots,
   expectedAssetNames,
   buildUpdateManifest,
+  normalizeRuntimeGuard,
   generateManifestFromDir,
   sha256File,
   main,

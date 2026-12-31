@@ -1230,7 +1230,10 @@ function checkUpdateWindows(force) {
       const runtime = IS_WIN && !IS_PORTABLE_WIN && selectedAsset &&
         windowsRuntimePatchSupported() &&
         selectedCandidate.runtime && selectedCandidate.runtime.asset ? selectedCandidate.runtime : null;
-      const runtimeBlocked = !!(runtime && runtimeFallbackBlocked(latest));
+      // 轻量包不携带启动器/内置 Node/更新脚本/图标：目标版本保护文件哈希与本地
+      // 安装目录不一致（或旧清单没有保护指纹）时，直接回退完整 Setup 包。
+      const runtimeProtectedOk = !!(runtime && verifyRuntimeProtected(WORKDADDY_DIR_WIN, runtime.runtimeProtected));
+      const runtimeBlocked = !!(runtime && (runtimeFallbackBlocked(latest) || !runtimeProtectedOk));
       const useRuntime = !!(runtime && !runtimeBlocked);
       const primaryAssetName = useRuntime
         ? runtime.asset.name
@@ -2828,6 +2831,7 @@ async function applyManifestCandidate(source, rel, candidate, manifestHint) {
             url: runtimeUrl,
             size: Number(runtimeResolved.size) || Number(runtimeResolved.asset.size) || 0,
             sha256: runtimeSha,
+            runtimeProtected: runtimeResolved.runtimeProtected || null,
           };
         }
       }

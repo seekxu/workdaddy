@@ -200,3 +200,32 @@ test('任意版本位递增都算新版本，同版本为 0', () => {
   for (const newer of ['5.2.0.17', '5.2.1', '5.3.0', '5.2.0.16.1']) assert.equal(compareVersions(newer, '5.2.0.16'), 1, newer);
   assert.equal(compareVersions('5.2.0.16', '5.2.0.16'), 0);
 });
+
+test('发布清单写入 Runtime 保护文件指纹并被客户端解析', () => {
+  const guard = { schema: 1, files: { 'WorkDaddyLauncher.exe': HASH_A, 'scripts/apply-update.ps1': HASH_B }, iconSha256: HASH_A };
+  const guards = Object.fromEntries(
+    manifestSlots(VERSION).filter((slot) => slot.slot === 'runtime').map((slot) => [slot.name, guard])
+  );
+  const manifest = buildUpdateManifest({ version: VERSION, files: sampleFiles(), runtimeGuards: guards });
+  assert.deepEqual(manifest.products['workbuddy-cn'].windows.runtimeProtected, guard);
+  const parsed = parseUpdateManifest(JSON.stringify(manifest));
+  assert.deepEqual(parsed.products['workbuddy-cn'].windows.runtimeProtected, guard);
+  const runtimeName = `WorkDaddy-CN-Runtime-${VERSION}.zip`;
+  const release = {
+    tag_name: `v${VERSION}`,
+    assets: [{ name: runtimeName, size: 10, browser_download_url: `https://github.com/org/repo/releases/download/v${VERSION}/${runtimeName}` }],
+  };
+  const runtime = resolveReleaseAsset(release, { profileId: 'workbuddy-cn', runtime: true, manifest: parsed });
+  assert.deepEqual(runtime.runtimeProtected, guard);
+  assert.equal(selectManifestEntry(parsed, { profileId: 'workbuddy-cn' }).runtimeProtected, undefined);
+
+  const missingGuard = manifestSlots(VERSION).filter((slot) => slot.slot === 'runtime').slice(1);
+  const partial = Object.fromEntries(missingGuard.map((slot) => [slot.name, guard]));
+  assert.throws(() => buildUpdateManifest({ version: VERSION, files: sampleFiles(), runtimeGuards: partial }), /保护清单缺失或无效/);
+
+  const broken = sampleManifest();
+  broken.products['workbuddy-cn'].windows.runtimeProtected = { schema: 1, files: { '../escape.js': HASH_A } };
+  const parsedBroken = parseUpdateManifest(broken);
+  assert.equal(parsedBroken.products['workbuddy-cn'].windows.runtimeProtected, undefined, '非法保护清单只禁用轻量更新');
+  assert.equal(parsedBroken.products['workbuddy-cn'].windows.runtime.asset, runtimeName);
+});

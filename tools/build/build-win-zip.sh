@@ -614,13 +614,28 @@ echo "==> 非 ASCII 文件名守护通过"
 # 3.3.6) 生成 scripts/package-manifest.json：记录本版完整包 scripts/ 下所有包管理文件（POSIX 相对路径）。
 #        升级清理（apply-update.ps1 / 启动后兜底）据此计算「旧清单有、新清单没有」的差集，只清理包管理文件，
 #        不碰用户自行放置的文件；runtime zip 也会带上它（内容基于完整包清单，保留文件同样受保护）。
+#        同时写入 protected（Runtime 包不会携带的启动器/Node/更新脚本/图标哈希）：
+#        发布清单用它判断轻量更新是否覆盖当前安装环境，保护文件有变化时客户端自动改用完整包。
 node - "$(winpath "$STAGE")" <<'NODE'
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const stage = process.argv[2];
 const scriptsDir = path.join(stage, 'scripts');
 const manifestName = 'package-manifest.json';
 const files = [];
+function sha256(file) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(1024 * 1024);
+    let read = 0;
+    while ((read = fs.readSync(fd, buf, 0, buf.length, null)) > 0) hash.update(buf.subarray(0, read));
+  } finally {
+    try { fs.closeSync(fd); } catch (_) {}
+  }
+  return hash.digest('hex');
+}
 (function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const full = path.join(dir, entry.name);
@@ -632,10 +647,46 @@ const files = [];
   }
 })(scriptsDir);
 files.sort();
+// protected 路径按安装后的目录布局记录（根目录启动器/许可证 + scripts 根保留文件 + Node 运行时）。
+const protectedFiles = {};
+const addProtected = (rel, full) => {
+  if (fs.existsSync(full) && fs.statSync(full).isFile()) protectedFiles[rel] = sha256(full);
+};
+for (const name of fs.readdirSync(stage)) {
+  const full = path.join(stage, name);
+  if (!fs.statSync(full).isFile()) continue;
+  if (/Launcher\.exe$/i.test(name) || /^(?:NOTICE|LICENSE|LICENSE\.AGPL-3\.0\.txt)$/i.test(name)) {
+    addProtected(name, full);
+  }
+}
+for (const entry of fs.readdirSync(scriptsDir, { withFileTypes: true })) {
+  if (!entry.isFile()) continue;
+  // Windows 保留脚本位于 scripts/ 根；.ico 单独按内容比对（安装后文件名带版本号）。
+  if (/\.(?:exe|ps1|cmd|vbs)$/i.test(entry.name)) addProtected('scripts/' + entry.name, path.join(scriptsDir, entry.name));
+}
+const nodeRuntimeDir = path.join(scriptsDir, 'runtime', 'node');
+if (fs.existsSync(nodeRuntimeDir)) {
+  (function walkNode(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkNode(full);
+      else if (entry.isFile()) {
+        const rel = path.relative(scriptsDir, full).replace(/\\/g, '/');
+        addProtected('scripts/' + rel, full);
+      }
+    }
+  })(nodeRuntimeDir);
+}
+let iconSha256 = null;
+for (const entry of fs.readdirSync(scriptsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+  if (entry.isFile() && /\.ico$/i.test(entry.name)) { iconSha256 = sha256(path.join(scriptsDir, entry.name)); break; }
+}
+const protectedManifest = { schema: 1, files: protectedFiles, iconSha256 };
 const out = path.join(scriptsDir, manifestName);
-fs.writeFileSync(out, JSON.stringify({ schema: 1, files }, null, 2) + '\n', 'utf8');
+fs.writeFileSync(out, JSON.stringify({ schema: 1, files, protected: protectedManifest }, null, 2) + '\n', 'utf8');
 if (!fs.statSync(out).size) throw new Error('package-manifest.json 写入为空');
-console.log('==> 包文件清单已生成: scripts/package-manifest.json (' + files.length + ' files)');
+if (!Object.keys(protectedFiles).length || !iconSha256) throw new Error('package-manifest.json 缺少 Runtime 保护文件哈希');
+console.log('==> 包文件清单已生成: scripts/package-manifest.json (' + files.length + ' files, ' + Object.keys(protectedFiles).length + ' protected)');
 NODE
 # 3.4) 打包：优先使用 Python zipfile，确保 Windows 条目编码稳定。
 #      macOS 自带 zip 会把非 ASCII 文件名按本地代码页写入，Windows/Python 解压后会出现乱码。

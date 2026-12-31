@@ -228,3 +228,53 @@ test('三端安装脚本与 daemon 接入统一回执协议、调度与单一路
   assert.equal(fs.existsSync(path.join(root, 'windows-installer-launch.js')), false);
   assert.equal(read('profiles.js').includes('windows-installer-launch.js'), false);
 });
+
+test('更新成功后关闭更新步骤卡片并把关于页版本同步为新 daemon 版本', () => {
+  const src = slice(inject, 'function syncDisplayedVersion(value) {', '// 页面在更新途中');
+  const makeNode = () => ({
+    style: {},
+    textContent: '',
+    innerHTML: '',
+    _wbsLastLog: 'old',
+    _wbsInstallReadyShown: true,
+    classList: { removed: [], remove(name) { this.removed.push(name); } },
+  });
+  const nodes = {
+    '#wbs-about-ver': makeNode(),
+    '#wbs-update-card': makeNode(),
+    '#wbs-update-title': makeNode(),
+    '#wbs-update-notes': makeNode(),
+    '#wbs-update-btn': makeNode(),
+    '#wbs-update-bar': makeNode(),
+    '#wbs-update-progress': makeNode(),
+    '#wbs-update-check-status': makeNode(),
+  };
+  const tab = makeNode();
+  let pendingCleared = 0;
+  const manualVisibility = [];
+  const sandbox = {
+    String,
+    WBS_VERSION: '1.8.0',
+    updateInProgress: true,
+    aboutPane: { querySelector: (sel) => nodes[sel] || null },
+    root: { querySelector: (sel) => (sel === '.wbs-tab[data-tab="about"]' ? tab : null) },
+    clearUpdatePending: () => { pendingCleared += 1; },
+    showUpdateManualButton: (visible) => manualVisibility.push(visible),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(src + '\nthis.helpers = { syncDisplayedVersion, showUpdateSuccess };', sandbox);
+  sandbox.helpers.showUpdateSuccess({ version: '1.8.1', daemonVersion: '1.8.1' });
+  assert.equal(sandbox.WBS_VERSION, '1.8.1');
+  assert.equal(nodes['#wbs-about-ver'].textContent, 'v1.8.1');
+  assert.equal(nodes['#wbs-update-check-status'].textContent, '已是最新版本 v1.8.1');
+  assert.equal(nodes['#wbs-update-title'].textContent, '更新完成');
+  assert.equal(nodes['#wbs-update-notes'].textContent, '已升级到 v1.8.1 当前运行的是新版本');
+  assert.equal(nodes['#wbs-update-card'].style.display, 'none', '更新完成后关闭更新步骤卡片');
+  assert.equal(nodes['#wbs-update-progress'].style.display, 'none');
+  assert.equal(nodes['#wbs-update-progress'].innerHTML, '');
+  assert.equal(nodes['#wbs-update-bar'].style.display, 'none');
+  assert.equal(sandbox.updateInProgress, false);
+  assert.equal(pendingCleared, 1);
+  assert.deepEqual(manualVisibility, [false]);
+  assert.deepEqual(tab.classList.removed, ['wbs-tab-dot']);
+});

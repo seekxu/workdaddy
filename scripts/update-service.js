@@ -6,6 +6,7 @@
 // 更新服务 / 构建脚本各自维护一份映射而漂移。
 
 const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const { PACKAGE_NAMES, packageNameFor, assetPrefixFor } = require('./profiles.js');
 
@@ -174,6 +175,33 @@ function isPlainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isSafeProtectedPath(rel) {
+  const value = String(rel == null ? '' : rel).replace(/\\/g, '/');
+  if (!value || value.startsWith('/') || /^[a-z]:/i.test(value)) return false;
+  if (/[^\x20-\x7e]/.test(value)) return false;
+  return value.split('/').every((part) =>
+    part && part !== '.' && part !== '..' && !part.endsWith('.') && !part.endsWith(' ') &&
+    !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(part)
+  );
+}
+
+// 解析 Runtime 保护文件指纹：files 是安装目录相对路径 -> SHA-256，iconSha256 单独按内容比对。
+function parseRuntimeProtected(input) {
+  if (!isPlainObject(input) || Number(input.schema) !== 1) return null;
+  if (!isPlainObject(input.files)) return null;
+  const files = {};
+  for (const rel of Object.keys(input.files).sort()) {
+    if (!isSafeProtectedPath(rel)) return null;
+    const sha256 = normalizeExpectedHex(input.files[rel]);
+    if (!sha256) return null;
+    files[rel] = sha256;
+  }
+  if (!Object.keys(files).length) return null;
+  const iconSha256 = input.iconSha256 == null ? '' : normalizeExpectedHex(input.iconSha256) || '';
+  if (input.iconSha256 != null && !iconSha256) return null;
+  return { schema: 1, files, ...(iconSha256 ? { iconSha256 } : {}) };
+}
+
 // 解析并校验发布清单。任何字段不合法（资产名带路径、摘要不是 64 位十六进制、
 // 版本号无效、schema 不认识）都按无清单处理，调用方回退旧的前缀匹配。
 function parseUpdateManifest(input) {
@@ -207,7 +235,12 @@ function parseUpdateManifest(input) {
         const size = Number(entry.size);
         cleanSlots[slot] = { asset, size: Number.isFinite(size) && size >= 0 ? Math.floor(size) : 0, sha256 };
       }
-      if (Object.keys(cleanSlots).length) cleanPlatforms[platform] = cleanSlots;
+      if (platform === 'windows' && slots.runtimeProtected !== undefined) {
+        const guard = parseRuntimeProtected(slots.runtimeProtected);
+        // 保护清单损坏只禁用轻量更新（客户端回退完整包），不拒绝整份发布清单。
+        if (guard) cleanSlots.runtimeProtected = guard;
+      }
+      if (Object.keys(cleanSlots).some((key) => key !== 'runtimeProtected')) cleanPlatforms[platform] = cleanSlots;
     }
     if (Object.keys(cleanPlatforms).length) products[productId] = cleanPlatforms;
   }
@@ -241,7 +274,12 @@ function selectManifestEntry(manifest, options) {
   if (!slot) return null;
   const entry = product[platform] && product[platform][slot];
   if (!isPlainObject(entry) || !entry.asset || !entry.sha256) return null;
-  return { asset: entry.asset, size: Number(entry.size) || 0, sha256: entry.sha256 };
+  const result = { asset: entry.asset, size: Number(entry.size) || 0, sha256: entry.sha256 };
+  if (opts.runtime === true) {
+    const guard = product.windows && product.windows.runtimeProtected;
+    if (guard) result.runtimeProtected = guard;
+  }
+  return result;
 }
 
 // 优先按发布清单解析安装包；清单缺失、版本不匹配或无效时回退旧的前缀白名单。
@@ -264,6 +302,7 @@ function resolveReleaseAsset(release, options) {
       size: entry.size || Number(asset.size) || 0,
       sha256: entry.sha256,
       fromManifest: true,
+      ...(entry.runtimeProtected ? { runtimeProtected: entry.runtimeProtected } : {}),
     };
   }
   const asset = selectReleaseAsset(release, opts);
@@ -287,6 +326,35 @@ function parseChecksums(text) {
 function normalizeExpectedHex(expectedHex) {
   const text = String(expectedHex == null ? '' : expectedHex).trim().replace(/^sha256:/i, '');
   return /^[a-fA-F0-9]{64}$/.test(text) ? text.toLowerCase() : null;
+}
+
+// 校验本地安装目录是否与目标版本 Runtime 保护文件指纹一致。
+// 轻量包不携带启动器/内置 Node/更新脚本/图标；只要其中任一文件与目标版本不一致，
+// 就不能用轻量包（否则会出现版本号升级了但启动器/更新脚本还是旧版）。
+function verifyRuntimeProtected(appDir, guard) {
+  const parsed = parseRuntimeProtected(guard);
+  if (!parsed) return false;
+  const root = path.resolve(String(appDir || ''));
+  if (!root) return false;
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+  for (const rel of Object.keys(parsed.files)) {
+    const target = path.resolve(root, rel);
+    if (!target.startsWith(rootPrefix)) return false;
+    if (!verifySha256(target, parsed.files[rel])) return false;
+  }
+  if (parsed.iconSha256) {
+    const scriptsDir = path.join(root, 'scripts');
+    let icons = [];
+    try {
+      icons = fs.readdirSync(scriptsDir).filter((name) => /\.ico$/i.test(name));
+    } catch (_) {
+      return false;
+    }
+    if (!icons.length || !icons.some((name) => verifySha256(path.join(scriptsDir, name), parsed.iconSha256))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // 校验 Buffer / Uint8Array / 文件路径的 SHA-256 是否与 expectedHex 一致。
@@ -834,9 +902,11 @@ module.exports = {
   UPDATE_MANIFEST_ASSET,
   UPDATE_MANIFEST_SCHEMA,
   parseUpdateManifest,
+  parseRuntimeProtected,
   selectManifestEntry,
   resolveReleaseAsset,
   parseChecksums,
+  verifyRuntimeProtected,
   verifySha256,
   validateAssetUrl,
   isAllowedAssetHost,

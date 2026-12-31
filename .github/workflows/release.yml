@@ -751,12 +751,42 @@ jobs:
           # 客户端优先按清单取包；以后改包名只需要改发布端命名，不再依赖旧正则。
           $version = $env:VERSION
           $root = $env:GITHUB_WORKSPACE
+          # Runtime 包不包含启动器/内置 Node/更新脚本/图标等保护文件。构建阶段把目标版本
+          # 这些文件的 SHA-256 写进 package-manifest.json 的 protected 字段；这里把它们
+          # 汇总进发布清单，客户端更新前比对本地安装目录，不匹配时自动改用完整 Setup 包。
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $guards = @{}
+          $runtimeZips = @(Get-ChildItem -LiteralPath (Join-Path $root 'release\windows') -File -Filter "*-Runtime-$version.zip")
+          if ($runtimeZips.Count -ne 4) { throw "生成轻量更新保护清单需要 4 个 Runtime 包，实际 $($runtimeZips.Count) 个" }
+          foreach ($zip in $runtimeZips) {
+            $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+            try {
+              $entry = $archive.GetEntry('scripts/package-manifest.json')
+              if (-not $entry) { throw "$($zip.Name) 缺少 scripts/package-manifest.json" }
+              $reader = New-Object IO.StreamReader($entry.Open())
+              try { $packageManifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Close() }
+              $protected = $packageManifest.protected
+              if (-not $protected -or [int]$protected.schema -ne 1 -or
+                  [string]$protected.iconSha256 -notmatch '^[a-f0-9]{64}$' -or
+                  @($protected.files.PSObject.Properties).Count -le 0) {
+                throw "$($zip.Name) 的 package-manifest.json 缺少有效的 protected 保护文件哈希"
+              }
+              $guards[$zip.Name] = $protected
+            } finally {
+              $archive.Dispose()
+            }
+          }
+          $guardPath = Join-Path $env:RUNNER_TEMP 'runtime-guards.json'
+          $guards | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $guardPath -Encoding UTF8
           node tools/release/update-manifest.js --version $version `
             --dir (Join-Path $root 'release\windows') `
             --dir (Join-Path $root 'release\linux') `
             --dir (Join-Path $root 'release\macos') `
+            --runtime-guard $guardPath `
             --out (Join-Path $root 'release\windows\update-manifest.json')
-          if ($LASTEXITCODE -ne 0) { throw 'update-manifest.json 生成失败' }
+          $manifestExit = $LASTEXITCODE
+          Remove-Item -LiteralPath $guardPath -Force -ErrorAction SilentlyContinue
+          if ($manifestExit -ne 0) { throw 'update-manifest.json 生成失败' }
           $manifestPath = Join-Path $root 'release\windows\update-manifest.json'
           if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw '缺少 update-manifest.json' }
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json

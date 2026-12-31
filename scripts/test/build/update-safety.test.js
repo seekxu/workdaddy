@@ -283,7 +283,8 @@ test('Windows 轻量运行时更新：优先轻量包并在下载/应用失败�
     daemon.indexOf('const runtime = IS_WIN && !IS_PORTABLE_WIN && selectedAsset'),
     daemon.indexOf("updateDebug('check-result'")
   );
-  assert.match(checkBlock, /const runtimeBlocked = !!\(runtime && runtimeFallbackBlocked\(latest\)\)/);
+  assert.match(checkBlock, /const runtimeProtectedOk = !!\(runtime && verifyRuntimeProtected\(WORKDADDY_DIR_WIN, runtime\.runtimeProtected\)\)/);
+  assert.match(checkBlock, /const runtimeBlocked = !!\(runtime && \(runtimeFallbackBlocked\(latest\) \|\| !runtimeProtectedOk\)\)/);
   assert.match(checkBlock, /const useRuntime = !!\(runtime && !runtimeBlocked\)/);
   assert.match(checkBlock, /updateState\.fullUpdate = useRuntime \? fullUpdate : null/);
   assert.match(checkBlock, /updateState\.mirrors = useRuntime \? buildRuntimeMirrors\(candidates, selectedCandidate\) : fullMirrors/);
@@ -384,10 +385,16 @@ test('轻量更新包构建与发布流水线校验', () => {
   assert.match(installer, /scripts\/runtime\/node\/node\.exe/);
   assert.match(installer, /scripts\/apply-update\.ps1/);
   assert.match(installer, /scripts\/daemon\.js/);
+  assert.match(installer, /protectedManifest/);
   const release = readSource('..', 'tools', 'build', 'build-win-release.ps1');
   assert.match(release, /Runtime-\$\{Version\}\.zip/);
   const workflow = readSource('..', '.github', 'workflows', 'release.yml');
   assert.match(workflow, /Runtime-\$version\.zip/);
   assert.match(workflow, /scripts\/runtime\/node\/node\.exe/);
   assert.match(workflow, /release\/windows\/\*-Runtime-\*\.zip/);
+  assert.match(workflow, /--runtime-guard/);
+  const zipBuild = readSource('..', 'tools', 'build', 'build-win-zip.sh');
+  assert.match(zipBuild, /protected: protectedManifest/);
+  assert.match(zipBuild, /iconSha256/);
 });
+

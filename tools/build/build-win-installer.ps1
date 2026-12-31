@@ -152,6 +152,12 @@ try {
     $manifestReader = New-Object System.IO.StreamReader($manifestEntry.Open())
     try { $manifestJson = $manifestReader.ReadToEnd() | ConvertFrom-Json } finally { $manifestReader.Close() }
     if (-not $manifestJson -or [int]$manifestJson.schema -ne 1 -or -not $manifestJson.files) { throw 'package-manifest.json 格式无效' }
+    $protectedManifest = $manifestJson.protected
+    if (-not $protectedManifest -or [int]$protectedManifest.schema -ne 1 -or -not $protectedManifest.files -or
+        [string]$protectedManifest.iconSha256 -notmatch '^[a-f0-9]{64}$' -or
+        @($protectedManifest.files.PSObject.Properties).Count -le 0) {
+      throw 'package-manifest.json 缺少 Runtime 保护文件哈希（protected）'
+    }
     $manifestSet = @{}
     foreach ($item in $manifestJson.files) { $manifestSet[[string]$item] = $true }
     $expectedEntries = @{}

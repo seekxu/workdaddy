@@ -31830,6 +31830,48 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (phase === 'manual_required') return '更新需手动处理 ' + detail;
       return '更新失败 ' + detail;
     }
+    // 面板页面是更新前从旧 daemon 加载的，更新成功后内存里的 WBS_VERSION 仍是旧值。
+    // 用服务端返回的运行版本同步关于页徽标，避免页面一直显示旧版本号。
+    function syncDisplayedVersion(value) {
+      var version = String(value == null ? '' : value).replace(/^v/i, '').trim();
+      if (!version) return '';
+      try { WBS_VERSION = version; } catch (_) {}
+      var ver = aboutPane && aboutPane.querySelector('#wbs-about-ver');
+      if (ver) ver.textContent = 'v' + version;
+      return version;
+    }
+    // 更新成功的统一收尾：关闭更新步骤卡片、复位进度区，并把版本号同步为
+    // 新 daemon 的实际版本。runPoll 与页面重载恢复两条路径都必须走这里，
+    // 否则会出现「日志已写更新完成，但标题仍是发现新版本/当前旧版本」。
+    function showUpdateSuccess(status) {
+      if (!aboutPane) return;
+      var s = status || {};
+      var version = syncDisplayedVersion(s.version || s.daemonVersion || '');
+      clearUpdatePending();
+      updateInProgress = false;
+      showUpdateManualButton(false);
+      var card = aboutPane.querySelector('#wbs-update-card');
+      var title = aboutPane.querySelector('#wbs-update-title');
+      var notes = aboutPane.querySelector('#wbs-update-notes');
+      var btn = aboutPane.querySelector('#wbs-update-btn');
+      var bar = aboutPane.querySelector('#wbs-update-bar');
+      var prog = aboutPane.querySelector('#wbs-update-progress');
+      var checkStatus = aboutPane.querySelector('#wbs-update-check-status');
+      if (title) title.textContent = '更新完成';
+      if (notes) notes.textContent = '已升级到 v' + (version || s.version || '') + ' 当前运行的是新版本';
+      if (checkStatus) checkStatus.textContent = version ? '已是最新版本 v' + version : '已是最新版本';
+      if (bar) bar.style.display = 'none';
+      if (prog) {
+        prog.style.display = 'none';
+        prog.innerHTML = '';
+        prog._wbsLastLog = '';
+        prog._wbsInstallReadyShown = false;
+      }
+      if (btn) { btn.style.display = ''; btn.disabled = false; btn.textContent = '立即更新'; }
+      if (card) card.style.display = 'none';
+      var tab = root && root.querySelector ? root.querySelector('.wbs-tab[data-tab="about"]') : null;
+      if (tab) tab.classList.remove('wbs-tab-dot');
+    }
     // 页面在更新途中被重载（客户端重启、面板刷新）时，轮询状态全丢，界面会退回
     // 「检查更新」。这里用落盘的安装前身份对比当前服务：真换了进程就显示已完成，
     // 别让用户以为更新没发生而重复安装同一个包。
@@ -31839,6 +31881,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       api('/api/update-status').then(function (s) {
         if (!s || !s.ok) return;
         rememberUpdateReleaseUrl(s.releaseUrl);
+        syncDisplayedVersion(s.version || s.daemonVersion || '');
         var card = aboutPane.querySelector('#wbs-update-card');
         var title = aboutPane.querySelector('#wbs-update-title');
         var notes = aboutPane.querySelector('#wbs-update-notes');
@@ -31865,14 +31908,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           showUpdateManualButton(true);
         }
         function showPendingSuccess(status) {
-          clearUpdatePending();
-          showUpdateManualButton(false);
-          if (card) card.style.display = '';
-          if (title) title.textContent = '更新完成';
-          if (notes) notes.textContent = '已升级到 v' + (status.version || '') + ' 当前运行的是新版本';
-          if (btn) btn.style.display = 'none';
-          if (bar) bar.style.display = 'none';
-          if (prog) prog.style.display = 'none';
+          showUpdateSuccess(status);
         }
         var initialPhase = updatePhaseValue(s);
         if (updatePhaseIsTerminalFailure(initialPhase)) { showPendingFailure(s); return; }
@@ -31927,6 +31963,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       api('/api/update-check' + (force ? '?force=1' : '')).then(function (d) {
         finishCheck();
         rememberUpdateReleaseUrl(d && d.releaseUrl);
+        if (d && d.current) syncDisplayedVersion(d.current);
         // 下载/安装进行中重开面板：不要重置更新卡片与按钮。否则「安装新版本」
         // 会被打回「立即更新」，用户再点一次就从 0 重新下载——这正是「一直在下载」
         // 的观感来源（面板每秒重建按钮 + 每开一次面板重下）。
@@ -32324,6 +32361,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             if (!prog) return;
             if (!s) throw new Error('status-empty');
             lastStatus = s;
+            syncDisplayedVersion(s.version || s.daemonVersion || '');
             if (rebooting) {
               // 安装脚本失败时 daemon 不会重启，只会把状态切成 error / rolled_back。
               // 回滚成功也必须明确收尾为失败，绝不能因为 pid 变化误报「更新完成」。
@@ -32345,6 +32383,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
                 var sameVersionRestart = !!(preApply && newVer && String(newVer) === String(preApply.version));
                 appendUpdateLog(prog, (sameVersionRestart ? '服务已重启 ' : '已升级到 v' + newVer + ' ') + '更新完成');
                 if (btn) btn.textContent = '已完成';
+                showUpdateSuccess(s);
                 settle(resolve, true);
                 return;
               }
