@@ -588,22 +588,43 @@
           var currentAccount = currentUid
             ? state.accounts.filter(function (account) { return String(account.uid) === currentUid; })[0]
             : null;
+          var unknownCheckinAccounts = state.accounts.filter(function (account) {
+            return account && account.checkin === undefined &&
+              account.checkinUnavailable !== true &&
+              account.authRejected !== true;
+          });
           var currentCheckinUnknown = !!(currentAccount &&
             currentAccount.checkin === undefined &&
             currentAccount.checkinUnavailable !== true &&
             currentAccount.authRejected !== true);
-          var needsCheckinSync = CAPS.checkin !== false && currentUid &&
-            (!data.checkinAutomationEnabled || currentCheckinUnknown);
-          if (needsCheckinSync) {
+          var syncCheckinUids = [];
+          if (CAPS.checkin !== false) {
+            if (data.checkinAutomationEnabled) {
+              // 跨天后所有账号都还没有今日签到结论：批量同步，避免非当前账号一直停在「读取中」。
+              syncCheckinUids = unknownCheckinAccounts.map(function (account) { return account.uid; });
+            } else if (currentUid && currentCheckinUnknown) {
+              syncCheckinUids = [currentUid];
+            }
+          }
+          if (syncCheckinUids.length) {
+            var batchCheckinSync = !!data.checkinAutomationEnabled;
             api('/api/accounts/checkin-sync', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: batchCheckinSync ? JSON.stringify({ uids: syncCheckinUids }) : '{}',
             }).then(function (sync) {
-              if (!alive || requestId !== state.accountRefreshId || !sync || !sync.result) return;
-              var result = sync.result;
-              var current = state.accounts.filter(function (account) { return String(account.uid) === String(result.uid || data.current.uid); })[0];
-              if (!current) return;
-              current.checkin = { ok: !!result.ok, inactive: !!result.inactive, code: result.code, message: result.message };
-              updateCheckinCells([current]);
+              if (!alive || requestId !== state.accountRefreshId || !sync) return;
+              var results = Array.isArray(sync.results) ? sync.results : (sync.result ? [sync.result] : []);
+              var patched = [];
+              results.forEach(function (result) {
+                if (!result) return;
+                var resultUid = String(result.uid || data.current && data.current.uid || '').trim();
+                if (!resultUid) return;
+                var target = state.accounts.filter(function (account) { return String(account.uid) === resultUid; })[0];
+                if (!target) return;
+                target.checkin = { ok: !!result.ok, inactive: !!result.inactive, code: result.code, message: result.message };
+                patched.push(target);
+              });
+              if (patched.length) updateCheckinCells(patched);
             }).catch(function () {});
           }
           fetchCreditsForAccounts();

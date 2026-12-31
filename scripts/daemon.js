@@ -20664,9 +20664,10 @@ function handleApi(req, res) {
   }
 
   // The official check-in endpoint is idempotent and reports "already
-  // checked in" for a check-in completed outside WorkDaddy.  Reconcile only
-  // the currently logged-in account when the panel asks for a fresh account
-  // snapshot; this keeps the optional all-account automation opt-in.
+  // checked in" for a check-in completed outside WorkDaddy.  Reconcile the
+  // currently logged-in account by default; after a new day, also reconcile
+  // other accounts with unknown status when all-account check-in automation is
+  // enabled so every card updates without waiting for the hourly task.
   if (req.method === 'POST' && p === '/api/accounts/checkin-sync') {
     return readBody(req).then(async (body) => {
       try {
@@ -20674,9 +20675,53 @@ function handleApi(req, res) {
           return json(res, 400, { ok: false, error: '当前客户端不支持账号签到' });
         }
         const current = currentAccount();
+        const currentUid = String(current && current.uid || '').trim();
+        const requestedUids = Array.isArray(body && body.uids)
+          ? Array.from(new Set(body.uids.map((value) => String(value || '').trim()).filter(Boolean)))
+          : null;
+        if (requestedUids && requestedUids.length) {
+          if (requestedUids.some((uid) => !/^[A-Za-z0-9_-]{1,128}$/.test(uid))) {
+            return json(res, 400, { ok: false, error: 'uid 格式无效' });
+          }
+          const accounts = listAccountsWithRuntimeTokenCache();
+          const byUid = new Map(accounts.map((account) => [String(account.uid || ''), account]));
+          if (requestedUids.some((uid) => !byUid.has(uid))) {
+            return json(res, 404, { ok: false, error: '账号不存在' });
+          }
+          if (requestedUids.some((uid) => uid !== currentUid)) {
+            const automationEnabled = readCurrentAutomations().some((task) => task && task.enabled && stepsContainCheckin(task.steps));
+            if (!automationEnabled) {
+              return json(res, 400, { ok: false, error: '未开启签到自动化时仅支持同步当前账号' });
+            }
+          }
+          const results = new Array(requestedUids.length);
+          let next = 0;
+          const worker = async () => {
+            for (;;) {
+              const index = next++;
+              if (index >= requestedUids.length) return;
+              const uid = requestedUids[index];
+              const account = byUid.get(uid);
+              if (account && account.authRejected === true) {
+                results[index] = { uid, ok: false, reason: 'auth-expired', code: 401, message: '登录身份过期' };
+                continue;
+              }
+              try {
+                const result = await claimDailyForUid(uid);
+                results[index] = Object.assign({ uid }, result || { ok: false, reason: 'empty' });
+              } catch (error) {
+                results[index] = { uid, ok: false, reason: 'error', message: (error && error.message) || String(error) };
+              }
+            }
+          };
+          const concurrency = Math.min(3, Math.max(requestedUids.length, 1));
+          await Promise.all(Array.from({ length: concurrency }, () => worker()));
+          if (results.some((item) => item && (item.ok || item.skipped))) notifyAccountsUpdated();
+          return json(res, 200, { ok: true, results });
+        }
         const requestedUid = String(body && body.uid || '').trim();
-        const uid = requestedUid || String(current && current.uid || '').trim();
-        if (!uid || (current && requestedUid && requestedUid !== String(current.uid || ''))) {
+        const uid = requestedUid || currentUid;
+        if (!uid || (current && requestedUid && requestedUid !== currentUid)) {
           return json(res, 400, { ok: false, error: '签到状态同步仅支持当前账号' });
         }
         const result = await claimDailyForUid(uid);
