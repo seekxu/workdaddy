@@ -794,7 +794,11 @@ jobs:
           $entries = 0
           foreach ($product in $manifest.products.PSObject.Properties) {
             foreach ($platform in $product.Value.PSObject.Properties) {
-              foreach ($slot in $platform.Value.PSObject.Properties) { $entries++ }
+              foreach ($slot in $platform.Value.PSObject.Properties) {
+                # windows.runtimeProtected 是保护文件哈希，不是发布资产槽位。
+                if ($slot.Name -eq 'runtimeProtected') { continue }
+                $entries++
+              }
             }
           }
           # 期望条目数由清单生成器给出：更换启动器而不发布轻量包的版本会少 4 个 runtime 槽位。
