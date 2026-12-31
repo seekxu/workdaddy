@@ -185,6 +185,29 @@
         latest: st.latest,
         hasUpdate: st.hasUpdate,
         status: st.status,
+        phase: inferUpdatePhase(),
+        jobId: st.jobId || null,
+        targetBuildId: st.targetBuildId || null,
+        downloaded: !!st.downloaded,
+        verified: !!st.verified,
+        progress: Number(st.progress) || 0,
+        downloadedBytes: Number(st.downloadedBytes) || 0,
+        totalBytes: Number(st.totalBytes) || 0,
+        downloadRate: Number(st.downloadRate) || 0,
+        etaSeconds: st.etaSeconds == null ? null : Number(st.etaSeconds),
+        applyStage: st.applyStage || null,
+        attemptId: st.attemptId || null,
+        attempt: st.attempt || null,
+        deadlineAt: st.attempt ? st.attempt.deadlineAt : null,
+        stageDeadlineAt: st.attempt ? st.attempt.stageDeadlineAt : null,
+        retryable: st.attempt ? st.attempt.retryable !== false : true,
+        manualRequired: !!(st.attempt && st.attempt.manualRequired) || inferUpdatePhase() === UPDATE_PHASES.MANUAL_REQUIRED,
+        progressKnown: !!(st.attempt && st.attempt.progressKnown),
+        stageProgress: st.attempt ? st.attempt.progress : null,
+        errorCode: st.errorCode || null,
+        lastCheckError: st.lastCheckError || null,
+        rollbackAttempted: !!st.rollbackAttempted,
+        rollbackSucceeded: st.rollbackSucceeded === true,
         releaseUrl: releasePageUrlOf(st.releaseUrl, st.source),
         dmgUrl: st.dmgUrl,
         dmgSize: st.dmgSize,
@@ -211,9 +234,17 @@
       pid: process.pid,
       startedAt: DAEMON_STARTED_AT,
       status: updateState.status,
+      phase: inferUpdatePhase(),
+      jobId: updateState.jobId || null,
+      targetVersion: updateState.latest || null,
+      targetBuildId: updateState.targetBuildId || null,
       progress: updateState.progress,
       message: updateState.message,
       error: updateState.error || null,
+      errorCode: updateState.errorCode || null,
+      lastCheckError: updateState.lastCheckError || null,
+      rollbackAttempted: !!updateState.rollbackAttempted,
+      rollbackSucceeded: updateState.rollbackSucceeded === true,
       latest: updateState.latest,
       hasUpdate: updateState.hasUpdate,
       source: updateState.source || null,
@@ -239,7 +270,7 @@
       deadlineAt: updateState.attempt ? updateState.attempt.deadlineAt : null,
       stageDeadlineAt: updateState.attempt ? updateState.attempt.stageDeadlineAt : null,
       retryable: updateState.attempt ? updateState.attempt.retryable !== false : true,
-      manualRequired: !!(updateState.attempt && updateState.attempt.manualRequired),
+      manualRequired: !!(updateState.attempt && updateState.attempt.manualRequired) || inferUpdatePhase() === UPDATE_PHASES.MANUAL_REQUIRED,
       progressKnown: !!(updateState.attempt && updateState.attempt.progressKnown),
       stageProgress: updateState.attempt ? updateState.attempt.progress : null,
     };
@@ -257,7 +288,10 @@
       if (!updateState.error) updateState.error = e.message;
       if (updateState.status !== 'error') {
         updateState.status = 'error';
+        updateState.phase = UPDATE_PHASES.FAILED;
+        updateState.errorCode = updateState.errorCode || 'download-failed';
         updateState.message = '下载失败';
+        if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
       }
     });
     return json(res, 202, {
@@ -276,6 +310,7 @@
         ok: false,
         error: e.message,
         status: updateState.status,
+        phase: inferUpdatePhase(),
         attemptId: updateState.attemptId,
         releaseUrl: releasePageUrlOf(updateState.releaseUrl, updateState.source),
         applyLog: path.join(UPDATE_DIR, 'apply.log'),

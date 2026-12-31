@@ -67,6 +67,7 @@ test('CNB 镜像候选复用 GitHub Release 元数据并把资产地址改写到
   assert.equal(rel.assets[0].browser_download_url, 'https://github.com/seekxu/workdaddy/releases/download/v1.8.0/WorkDaddy-CN-Setup-1.8.0.exe', '不能修改原始 GitHub Release 对象');
 
   sandbox.makeUpdateCandidate = (source, release, order) => ({ source, rel: release, order });
+  sandbox.fetchUpdateManifest = async () => null;
   sandbox.applyManifestCandidate = async (source, release, candidate) => ({ ...candidate, manifestSource: source.id });
   const candidates = await sandbox.api.applyMirrorCandidates({ id: 'github' }, rel, 0);
   assert.equal(candidates.map((candidate) => candidate.source.id).join(','), 'cnb,github', 'CNB 镜像作为优先下载源');

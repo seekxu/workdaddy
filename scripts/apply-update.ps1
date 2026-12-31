@@ -102,6 +102,7 @@ function Write-ApplyAttempt {
     [string]$ErrorCode = '',
     [bool]$Retryable = $true,
     [bool]$ManualRequired = $false,
+    [bool]$RollbackAttempted = $false,
     [bool]$RollbackSucceeded = $false
   )
   if (-not $script:Attempt) { return }
@@ -124,6 +125,7 @@ function Write-ApplyAttempt {
     manualRequired = $ManualRequired
     progressKnown = $progressKnown
     progress = $progress
+    rollbackAttempted = $RollbackAttempted
     rollbackSucceeded = $RollbackSucceeded
     finishedAt = if ($Status -eq 'done' -or $Status -eq 'error') { $now.ToString('o') } else { $null }
   }
@@ -175,6 +177,7 @@ function Write-ApplyFailure {
     [Parameter(Mandatory = $true)][string]$Stage,
     [Parameter(Mandatory = $true)][string]$Message,
     [string]$ErrorCode = 'unknown',
+    [bool]$RollbackAttempted = $false,
     [bool]$RollbackSucceeded = $false
   )
   if (-not $script:Attempt) { return }
@@ -193,7 +196,7 @@ function Write-ApplyFailure {
   }
   $script:Attempt.stage = $Stage
   Write-ApplyLog ("FAILED attempt={0} stage={1} error={2}" -f $AttemptId, $Stage, $Message)
-  Write-ApplyAttempt -Status 'error' -Error $Message -ErrorCode $ErrorCode -Retryable $retryable -ManualRequired $manualRequired -RollbackSucceeded $RollbackSucceeded
+  Write-ApplyAttempt -Status 'error' -Error $Message -ErrorCode $ErrorCode -Retryable $retryable -ManualRequired $manualRequired -RollbackAttempted $RollbackAttempted -RollbackSucceeded $RollbackSucceeded
 }
 
 function Get-ApplyErrorCode {
@@ -922,16 +925,20 @@ try {
   $failureMessage = $_.Exception.Message
   $errorCode = Get-ApplyErrorCode -Message $failureMessage
   $recoverySucceeded = $false
+  $rollbackAttempted = $false
   if ($backupMade -and $isRuntimePatch) {
+    $rollbackAttempted = $true
     Set-ApplyStage 'rollback'
     $recoverySucceeded = Rollback-RuntimePatch -BackupDir $oldDir -TargetDir $AppDir -OldVersion $previousDaemonVersion -OldBuildId $previousBuildId
   } elseif ($backupMade) {
+    $rollbackAttempted = $true
     Set-ApplyStage 'rollback'
     $recoverySucceeded = Rollback-App -OldDir $oldDir -TargetDir $AppDir
   } elseif (-not $lifecycleValidated) {
     # 失败发生在停止旧服务之前，旧服务仍在运行，无需重复启动。
     $recoverySucceeded = $true
   } else {
+    $rollbackAttempted = $true
     Set-ApplyStage 'rollback'
     try {
       $fallbackLauncher = Join-Path $AppDir 'scripts\launcher.cmd'
@@ -951,7 +958,7 @@ try {
       Write-ApplyLog "回滚后启动或验证失败: $($_.Exception.Message)"
     }
   }
-  Write-ApplyFailure -Stage $failureStage -Message $failureMessage -ErrorCode $errorCode -RollbackSucceeded $recoverySucceeded
+  Write-ApplyFailure -Stage $failureStage -Message $failureMessage -ErrorCode $errorCode -RollbackAttempted $rollbackAttempted -RollbackSucceeded $recoverySucceeded
   Stop-ApplyTranscript
   exit 1
 } finally {

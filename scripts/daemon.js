@@ -1216,13 +1216,49 @@ const UPDATE_MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024; // 单个更新包上限 50
 const UPDATE_DIR = path.join(DATA_DIR, 'update'); // 下载/解包目录
 const UPDATE_CHECK_CACHE = path.join(DATA_DIR, 'update-check.json');
 const UPDATE_ATTEMPT_FILE = path.join(UPDATE_DIR, 'last-attempt.json');
+const UPDATE_JOB_FILE = path.join(UPDATE_DIR, 'job.json');
 const UPDATE_DEBUG_LOG = path.join(UPDATE_DIR, 'update-debug.log');
+// 更新任务阶段（持久化到 update/job.json，面板与状态接口以此为唯一事实源）。
+// 不再依赖前端比较 pid 或内存标志判断是否完成；回滚与失败都有明确终态。
+const UPDATE_JOB_SCHEMA = 1;
+const UPDATE_PHASES = Object.freeze({
+  IDLE: 'idle',
+  CHECKING: 'checking',
+  AVAILABLE: 'available',
+  DOWNLOADING: 'downloading',
+  VERIFYING: 'verifying',
+  READY: 'ready',
+  APPLYING: 'applying',
+  SUCCEEDED: 'succeeded',
+  FAILED: 'failed',
+  ROLLED_BACK: 'rolled_back',
+  MANUAL_REQUIRED: 'manual_required',
+});
+const UPDATE_PHASE_ACTIVE = new Set([
+  UPDATE_PHASES.CHECKING,
+  UPDATE_PHASES.DOWNLOADING,
+  UPDATE_PHASES.VERIFYING,
+  UPDATE_PHASES.APPLYING,
+]);
+const UPDATE_PHASE_TERMINAL = new Set([
+  UPDATE_PHASES.SUCCEEDED,
+  UPDATE_PHASES.FAILED,
+  UPDATE_PHASES.ROLLED_BACK,
+  UPDATE_PHASES.MANUAL_REQUIRED,
+]);
 // 轻量更新尝试标记：真正开始应用前写入；成功后新版 daemon 会清理，失败回滚后
 // 旧 daemon 看到同版本标记就改用完整安装包，避免反复撞同一个失败的轻量更新。
 const RUNTIME_FALLBACK_FILE = path.join(UPDATE_DIR, 'runtime-fallback.json');
 // 更新状态机（面板轮询用）：idle | checking | downloading | verifying | installing | done | error
 const updateState = {
   status: 'idle',
+  phase: UPDATE_PHASES.IDLE,
+  jobId: null,
+  errorCode: null,
+  rollbackAttempted: false,
+  rollbackSucceeded: false,
+  targetBuildId: null,
+  lastCheckError: null,
   latest: null,
   hasUpdate: false,
   assetName: null,
@@ -1360,7 +1396,9 @@ function normalizeCachedUpdateMode(cache) {
 function switchUpdateStateToFull() {
   const full = updateState.fullUpdate;
   if (!applyFullUpdateToState(full)) return false;
+  updateState.phase = updateState.hasUpdate ? 'available' : 'idle';
   try { fs.writeFileSync(UPDATE_CHECK_CACHE, JSON.stringify(updateCachePayload())); } catch (_) {}
+  if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
   return true;
 }
 
@@ -1549,6 +1587,387 @@ function writeUpdateAttempt(attempt) {
     fs.renameSync(tmp, UPDATE_ATTEMPT_FILE);
   } catch (e) {
     log('[update] 更新尝试记录写入失败: ' + e.message);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 持久化 Update Job：唯一事实源落在 DATA_DIR/update/job.json。
+// updateState 是内存投影，所有阶段迁移都同步写入 job.json；daemon 重启后
+// 通过 reconcileUpdateJobOnStartup() 根据目标版本、安装回执和当前运行版本
+// 对账出 succeeded / rolled_back / failed / manual_required，绝不把 pid 变化
+// 当成更新成功。
+// ---------------------------------------------------------------------------
+let updateJobState = null;
+
+function atomicWriteJsonFile(file, value, mode) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = file + '.tmp.' + process.pid + '.' + crypto.randomBytes(4).toString('hex');
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', mode ? { mode } : undefined);
+  try {
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    throw error;
+  }
+}
+
+function inferUpdatePhase() {
+  if (updateState.phase) return updateState.phase;
+  if (updateState.status === 'checking') return UPDATE_PHASES.CHECKING;
+  if (updateState.status === 'downloading') return UPDATE_PHASES.DOWNLOADING;
+  if (updateState.status === 'verifying') return UPDATE_PHASES.VERIFYING;
+  if (updateState.status === 'installing') return UPDATE_PHASES.APPLYING;
+  if (updateState.status === 'error') return UPDATE_PHASES.FAILED;
+  if (updateState.downloaded && updateState.verified) return UPDATE_PHASES.READY;
+  if (updateState.hasUpdate) return UPDATE_PHASES.AVAILABLE;
+  return UPDATE_PHASES.IDLE;
+}
+
+function ensureUpdateJobId() {
+  if (!updateState.jobId) updateState.jobId = crypto.randomUUID();
+  return updateState.jobId;
+}
+
+function buildUpdateJobSnapshot() {
+  const phase = inferUpdatePhase();
+  const prev = updateJobState && typeof updateJobState === 'object' ? updateJobState : {};
+  const now = new Date().toISOString();
+  const sameJob = prev.jobId && updateState.jobId && prev.jobId === updateState.jobId;
+  const pkg = updateState.assetName || updateState.packagePath ? {
+    assetName: updateState.assetName || null,
+    size: Number(updateState.dmgSize) || 0,
+    sha256: updateState.assetSha256 || updateState.dmgSha256 || null,
+    path: updateState.packagePath || null,
+    mode: updateState.updateMode === 'runtime' ? 'runtime' : 'full',
+    fromManifest: updateState.assetFromManifest === true,
+  } : (sameJob ? prev.package || null : null);
+  return {
+    schema: UPDATE_JOB_SCHEMA,
+    jobId: updateState.jobId || prev.jobId || null,
+    fromVersion: sameJob && prev.fromVersion ? prev.fromVersion : DAEMON_VERSION,
+    targetVersion: updateState.latest || (sameJob ? prev.targetVersion : null) || null,
+    targetBuildId: updateState.targetBuildId || (sameJob ? prev.targetBuildId : null) || null,
+    phase,
+    status: updateState.status,
+    progress: Number(updateState.progress) || 0,
+    message: updateState.message || '',
+    error: updateState.error || null,
+    errorCode: updateState.errorCode || null,
+    lastCheckError: updateState.lastCheckError || null,
+    retryable: updateState.attempt ? updateState.attempt.retryable !== false : !UPDATE_PHASE_TERMINAL.has(phase) || phase === UPDATE_PHASES.FAILED || phase === UPDATE_PHASES.ROLLED_BACK,
+    manualRequired: phase === UPDATE_PHASES.MANUAL_REQUIRED || !!(updateState.attempt && updateState.attempt.manualRequired),
+    package: pkg,
+    attempt: updateState.attempt || (sameJob ? prev.attempt || null : null),
+    attemptId: updateState.attemptId || (sameJob ? prev.attemptId || null : null),
+    rollback: {
+      attempted: !!updateState.rollbackAttempted,
+      succeeded: updateState.rollbackSucceeded === true,
+    },
+    startedAt: sameJob && prev.startedAt ? prev.startedAt : now,
+    updatedAt: now,
+  };
+}
+
+function persistUpdateJob() {
+  try {
+    const snapshot = buildUpdateJobSnapshot();
+    updateJobState = snapshot;
+    atomicWriteJsonFile(UPDATE_JOB_FILE, snapshot, 0o600);
+  } catch (error) {
+    try { log('[update] 更新任务状态写入失败: ' + error.message); } catch (_) {}
+  }
+}
+
+function setUpdatePhase(phase, fields) {
+  if (phase === UPDATE_PHASES.DOWNLOADING || phase === UPDATE_PHASES.VERIFYING || phase === UPDATE_PHASES.READY || phase === UPDATE_PHASES.APPLYING) {
+    ensureUpdateJobId();
+  }
+  updateState.phase = phase;
+  if (fields && typeof fields === 'object') Object.assign(updateState, fields);
+  persistUpdateJob();
+}
+
+function persistUpdateJobSafe() {
+  if (typeof persistUpdateJob === 'function') {
+    try { persistUpdateJob(); } catch (_) {}
+  }
+}
+
+function readUpdateJobFile() {
+  try {
+    const job = JSON.parse(fs.readFileSync(UPDATE_JOB_FILE, 'utf8'));
+    if (!job || typeof job !== 'object' || Array.isArray(job)) return null;
+    if (Number(job.schema) !== UPDATE_JOB_SCHEMA) return null;
+    return job;
+  } catch (_) {
+    return null;
+  }
+}
+
+function readTailText(file, maxBytes) {
+  let fd;
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size <= 0) return '';
+    const length = Math.min(stat.size, maxBytes || 256 * 1024);
+    fd = fs.openSync(file, 'r');
+    const buf = Buffer.allocUnsafe(length);
+    fs.readSync(fd, buf, 0, length, stat.size - length);
+    return buf.toString('utf8');
+  } catch (_) {
+    return '';
+  } finally {
+    if (typeof fd === 'number') { try { fs.closeSync(fd); } catch (_) {} }
+  }
+}
+
+function readApplyReceiptForAttempt(attemptId, applyLogPath) {
+  if (!attemptId) return null;
+  try {
+    const file = path.join(UPDATE_DIR, 'apply-attempt.json');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (raw && raw.attemptId === attemptId) {
+      const clean = sanitizeUpdateReceipt(raw);
+      if (clean) return clean;
+    }
+  } catch (_) {}
+  const logText = readTailText(applyLogPath || path.join(UPDATE_DIR, 'apply.log'), 256 * 1024);
+  return sanitizeUpdateReceipt(parseUpdateAttemptReceipts(logText, attemptId));
+}
+
+function applyReconciledFailure(phase, error, extra) {
+  const fields = extra || {};
+  updateState.phase = phase;
+  updateState.status = phase === UPDATE_PHASES.MANUAL_REQUIRED ? 'error' : 'error';
+  updateState.error = error || updateState.error || '更新未完成';
+  updateState.message = fields.message || (phase === UPDATE_PHASES.ROLLED_BACK
+    ? '更新失败 已回滚到 v' + DAEMON_VERSION
+    : '更新失败');
+  updateState.errorCode = fields.errorCode || updateState.errorCode || null;
+  updateState.rollbackAttempted = !!fields.rollbackAttempted;
+  updateState.rollbackSucceeded = fields.rollbackSucceeded === true;
+  if (fields.attempt) updateState.attempt = fields.attempt;
+}
+
+// daemon 启动时加载 job.json 并对账。必须在所有 update-core 常量初始化之后调用
+// （server-lifecycle.js 启动阶段调用）。
+function reconcileUpdateJobOnStartup() {
+  const job = readUpdateJobFile();
+  if (!job) return;
+  updateJobState = job;
+  const phase = String(job.phase || '');
+  const targetVersion = String(job.targetVersion || '').replace(/^v/i, '').trim();
+  const targetBuildId = String(job.targetBuildId || '').trim();
+  const attemptId = job.attemptId || (job.attempt && job.attempt.attemptId) || '';
+  const applyLog = path.join(UPDATE_DIR, 'apply.log');
+
+  if (phase === UPDATE_PHASES.APPLYING) {
+    const receipt = readApplyReceiptForAttempt(attemptId, applyLog);
+    const versionMatches = !!targetVersion && compareVersions(DAEMON_VERSION, targetVersion) === 0 &&
+      (!targetBuildId || targetBuildId === DAEMON_BUILD_ID);
+    if (versionMatches && (!receipt || receipt.status !== 'error')) {
+      updateState.phase = UPDATE_PHASES.SUCCEEDED;
+      updateState.status = 'idle';
+      updateState.latest = DAEMON_VERSION;
+      updateState.hasUpdate = false;
+      updateState.downloaded = false;
+      updateState.verified = false;
+      updateState.packagePath = null;
+      updateState.error = null;
+      updateState.errorCode = null;
+      updateState.message = '已升级到 v' + DAEMON_VERSION;
+      updateState.rollbackAttempted = false;
+      updateState.rollbackSucceeded = false;
+      if (job.package && job.package.assetName) {
+        // 保留包信息供清理器识别当前版本遗留安装包。
+        updateState.assetName = job.package.assetName;
+      }
+      persistUpdateJob();
+      log('[update] 启动对账: 更新任务已完成 当前版本 v' + DAEMON_VERSION);
+      return;
+    }
+    if (receipt && receipt.status === 'error') {
+      const rollbackAttempted = receipt.rollbackAttempted === true || receipt.rollbackSucceeded === true;
+      const rolledBack = rollbackAttempted && receipt.rollbackSucceeded === true;
+      const failedPhase = rolledBack
+        ? UPDATE_PHASES.ROLLED_BACK
+        : (rollbackAttempted || receipt.manualRequired === true
+          ? UPDATE_PHASES.MANUAL_REQUIRED
+          : UPDATE_PHASES.FAILED);
+      applyReconciledFailure(failedPhase, receipt.error || '更新失败', {
+        errorCode: receipt.errorCode || null,
+        rollbackAttempted,
+        rollbackSucceeded: receipt.rollbackSucceeded === true,
+        attempt: Object.assign({}, job.attempt || {}, receipt),
+        message: rolledBack ? '更新失败 已回滚到 v' + DAEMON_VERSION : undefined,
+      });
+      updateState.attempt = Object.assign({}, job.attempt || {}, receipt, {
+        status: 'error',
+        retryable: receipt.retryable !== false,
+        manualRequired: failedPhase === UPDATE_PHASES.MANUAL_REQUIRED,
+      });
+      updateState.attemptId = attemptId || updateState.attemptId;
+      if (targetVersion) updateState.latest = targetVersion;
+      updateState.hasUpdate = !!targetVersion && compareVersions(targetVersion, DAEMON_VERSION) > 0;
+      persistUpdateJob();
+      log('[update] 启动对账: 上次更新失败 phase=' + failedPhase + ' error=' + (receipt.error || ''));
+      return;
+    }
+    // 执行器仍在运行（仅 Windows 脚本会写 apply-attempt.json）：重新附着。
+    if (attemptId && applyScriptProcessAlive(attemptId)) {
+      updateState.phase = UPDATE_PHASES.APPLYING;
+      updateState.status = 'installing';
+      updateState.attemptId = attemptId;
+      updateState.attempt = Object.assign({}, job.attempt || {}, receipt && receipt.status === 'installing' ? receipt : {}, {
+        attemptId,
+        status: 'installing',
+        stage: (receipt && receipt.status === 'installing' && receipt.stage) || (job.attempt && job.attempt.stage) || 'precheck',
+        deadlineAt: (receipt && receipt.deadlineAt) || (job.attempt && job.attempt.deadlineAt) || new Date(Date.now() + UPDATE_ATTEMPT_TIMEOUT_MS).toISOString(),
+        retryable: true,
+        manualRequired: false,
+      });
+      updateState.applyStage = updateState.attempt.stage;
+      updateState.latest = targetVersion || updateState.latest;
+      updateState.hasUpdate = !!targetVersion && compareVersions(targetVersion, DAEMON_VERSION) > 0;
+      updateState.error = null;
+      updateState.message = '正在安装新版本';
+      persistUpdateJob();
+      log('[update] 启动对账: 安装脚本仍在运行 重新附着 attempt=' + attemptId);
+      watchApplyOutcome(attemptId, applyLog);
+      armInstallingWatchdog(attemptId, UPDATE_ATTEMPT_TIMEOUT_MS, applyLog);
+      return;
+    }
+    // 没有回执、执行器已结束且当前仍是旧版本：不冒充成功，也不凭空断言回滚成功。
+    const rollbackAttempted = !!(job.rollback && job.rollback.attempted);
+    const rollbackSucceeded = !!(job.rollback && job.rollback.succeeded);
+    const failedPhase = rollbackAttempted && rollbackSucceeded
+      ? UPDATE_PHASES.ROLLED_BACK
+      : (rollbackAttempted ? UPDATE_PHASES.MANUAL_REQUIRED : UPDATE_PHASES.FAILED);
+    applyReconciledFailure(failedPhase, '上次更新未完成 当前运行 v' + DAEMON_VERSION + ' 可重试', {
+      rollbackAttempted,
+      rollbackSucceeded,
+      attempt: Object.assign({}, job.attempt || {}, { status: 'error', retryable: true }),
+      message: rollbackSucceeded ? '更新失败 已回滚到 v' + DAEMON_VERSION : '上次更新未完成 当前运行 v' + DAEMON_VERSION,
+    });
+    updateState.attemptId = attemptId || updateState.attemptId;
+    if (targetVersion) updateState.latest = targetVersion;
+    updateState.hasUpdate = !!targetVersion && compareVersions(targetVersion, DAEMON_VERSION) > 0;
+    persistUpdateJob();
+    log('[update] 启动对账: 上次更新未完成 phase=' + failedPhase + ' current=' + DAEMON_VERSION);
+    return;
+  }
+
+  if (phase === UPDATE_PHASES.DOWNLOADING || phase === UPDATE_PHASES.VERIFYING || phase === UPDATE_PHASES.READY) {
+    if (targetVersion) updateState.latest = targetVersion;
+    updateState.hasUpdate = !!targetVersion && compareVersions(targetVersion, DAEMON_VERSION) > 0;
+    if (phase === UPDATE_PHASES.READY && updateState.hasUpdate) {
+      const restored = restoreDownloadedUpdateState();
+      if (restored) {
+        updateState.phase = UPDATE_PHASES.READY;
+        updateState.status = 'idle';
+      } else {
+        updateState.phase = UPDATE_PHASES.AVAILABLE;
+        updateState.status = 'idle';
+        updateState.downloaded = false;
+        updateState.verified = false;
+        updateState.packagePath = null;
+        updateState.message = '上次下载未完成 点击立即更新可续传';
+      }
+    } else if (updateState.hasUpdate) {
+      updateState.phase = UPDATE_PHASES.AVAILABLE;
+      updateState.status = 'idle';
+      updateState.message = '上次下载未完成 点击立即更新可续传';
+    } else {
+      updateState.phase = UPDATE_PHASES.IDLE;
+      updateState.status = 'idle';
+    }
+    persistUpdateJob();
+    return;
+  }
+
+  if (phase === UPDATE_PHASES.SUCCEEDED) {
+    const versionMatches = !!targetVersion && compareVersions(DAEMON_VERSION, targetVersion) === 0 &&
+      (!targetBuildId || targetBuildId === DAEMON_BUILD_ID);
+    if (versionMatches) {
+      updateState.phase = UPDATE_PHASES.SUCCEEDED;
+      updateState.status = 'idle';
+      updateState.latest = DAEMON_VERSION;
+      updateState.hasUpdate = false;
+      updateState.message = '已升级到 v' + DAEMON_VERSION;
+    } else {
+      updateState.phase = updateState.hasUpdate ? UPDATE_PHASES.AVAILABLE : UPDATE_PHASES.IDLE;
+    }
+    return;
+  }
+
+  if (phase === UPDATE_PHASES.ROLLED_BACK || phase === UPDATE_PHASES.FAILED || phase === UPDATE_PHASES.MANUAL_REQUIRED) {
+    const rollback = job.rollback || {};
+    updateState.phase = phase;
+    updateState.status = 'error';
+    updateState.errorCode = job.errorCode || null;
+    updateState.error = job.error || updateState.error || '更新未完成';
+    updateState.message = job.message || updateState.message;
+    updateState.rollbackAttempted = !!rollback.attempted;
+    updateState.rollbackSucceeded = rollback.succeeded === true;
+    if (job.attempt) updateState.attempt = job.attempt;
+    if (job.attemptId || (job.attempt && job.attempt.attemptId)) updateState.attemptId = job.attemptId || job.attempt.attemptId;
+    if (targetVersion) updateState.latest = targetVersion;
+    updateState.hasUpdate = !!targetVersion && compareVersions(targetVersion, DAEMON_VERSION) > 0;
+    updateState.downloaded = false;
+    updateState.verified = false;
+    updateState.packagePath = null;
+    return;
+  }
+}
+
+// 更新成功后清理历史安装包与过期回滚包：保留当前待安装目标包与正在使用的包。
+function cleanupCompletedUpdateArtifacts() {
+  let entries;
+  try {
+    entries = fs.readdirSync(UPDATE_DIR);
+  } catch (_) {
+    return;
+  }
+  const activePath = updateState.packagePath ? path.resolve(updateState.packagePath) : '';
+  const activeAttemptId = updateState.attemptId || '';
+  const keepVersion = updateState.hasUpdate && updateState.latest && compareVersions(updateState.latest, DAEMON_VERSION) > 0
+    ? String(updateState.latest).replace(/^v/i, '')
+    : null;
+  const prefixes = []
+    .concat(releaseAssetPrefixesFor(PROFILE.id), linuxDebPrefixesFor(PROFILE.id), [packageNameFor(PROFILE.id)])
+    .filter(Boolean)
+    .map((item) => String(item).toLowerCase());
+  const now = Date.now();
+  for (const name of entries) {
+    const full = path.join(UPDATE_DIR, name);
+    let stat = null;
+    try { stat = fs.lstatSync(full); } catch (_) { continue; }
+    if (!stat.isFile()) continue;
+    if (/^rollback-.+\.tar\.gz$/i.test(name)) {
+      if (activeAttemptId && name.includes(activeAttemptId)) continue;
+      const old = now - stat.mtimeMs > 24 * 60 * 60 * 1000;
+      if (updateState.phase === UPDATE_PHASES.SUCCEEDED || old) {
+        try { fs.rmSync(full, { force: true }); log('[update] 清理历史回滚包 ' + name); } catch (_) {}
+      }
+      continue;
+    }
+    if (!/\.(exe|zip|dmg|deb)$/i.test(name)) continue;
+    const lower = name.toLowerCase();
+    const matchesProduct = prefixes.some((prefix) =>
+      lower.startsWith(prefix + '-') || lower.startsWith(prefix + '_'));
+    if (!matchesProduct) continue;
+    if (activePath && path.resolve(full) === activePath) continue;
+    const versionMatch = name.match(/(\d+\.\d+\.\d+(?:\.\d+)?)/);
+    if (!versionMatch) continue;
+    const version = versionMatch[1];
+    if (keepVersion && version === keepVersion) continue;
+    const obsolete = compareVersions(version, DAEMON_VERSION) <= 0 || (keepVersion && version !== keepVersion);
+    if (!obsolete) continue;
+    try {
+      fs.rmSync(full, { force: true });
+      log('[update] 清理历史安装包 ' + name);
+    } catch (_) {}
   }
 }
 
@@ -1794,6 +2213,9 @@ function applyCachedUpdateCheck(rawCache) {
   updateState.checkedAt = cache.checkedAt || Date.now();
   updateState.releaseUrl = releasePageUrlOf(cache.releaseUrl, cache.source || updateState.source);
   updateState.message = updateState.hasUpdate ? '发现新版本 v' + cachedLatest : '已是最新版本';
+  if (!updateState.phase || updateState.phase === UPDATE_PHASES.IDLE || updateState.phase === UPDATE_PHASES.CHECKING) {
+    updateState.phase = updateState.hasUpdate ? UPDATE_PHASES.AVAILABLE : UPDATE_PHASES.IDLE;
+  }
   return true;
 }
 
@@ -1852,7 +2274,9 @@ function restoreDownloadedUpdateState() {
       updateState.downloadRate = 0;
       updateState.etaSeconds = 0;
       updateState.status = 'idle';
+      updateState.phase = UPDATE_PHASES.READY;
       updateState.message = '安装包已就绪 校验通过';
+      if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
       log('[update] 已从磁盘恢复已校验更新包: ' + path.basename(finalPath));
       updateDebug('download-restore', {
         assetName: path.basename(finalPath),
@@ -1892,8 +2316,10 @@ function checkUpdateWindows(force) {
     return Promise.resolve(updateState);
   }
   updateState.status = 'checking';
+  updateState.phase = UPDATE_PHASES.CHECKING;
   updateState.message = '正在检查更新';
   updateState.error = null;
+  updateState.errorCode = null;
   updateState.lastCheckAttemptAt = Date.now();
   const order = updateSourceOrder();
   updateDebug('check-start', {
@@ -1941,6 +2367,9 @@ function checkUpdateWindows(force) {
           // 报「发现新版本」，否则红点常亮、点下载必然 404；按已是最新处理，等源恢复后自动重新发现。
           updateState.latest = DAEMON_VERSION;
           updateState.hasUpdate = false;
+          updateState.jobId = null;
+          updateState.rollbackAttempted = false;
+          updateState.rollbackSucceeded = false;
           updateState.dmgUrl = null;
           updateState.dmgSize = 0;
           updateState.assetName = null;
@@ -1953,9 +2382,13 @@ function checkUpdateWindows(force) {
           updateState.notes = '';
           updateState.checkedAt = Date.now();
           updateState.status = 'idle';
+          updateState.phase = UPDATE_PHASES.IDLE;
           updateState.error = null;
+          updateState.errorCode = null;
+          updateState.lastCheckError = null;
           updateState.message = '已是最新版本';
           try { fs.writeFileSync(UPDATE_CHECK_CACHE, JSON.stringify(updateCachePayload())); } catch (_) {}
+          if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
           log('[update] 所有更新源均暂无 Release 按已是最新版本处理');
           updateDebug('check-no-release', { sources: order.map((source) => source.id) });
           return updateState;
@@ -2029,14 +2462,25 @@ function checkUpdateWindows(force) {
       }
       updateState.checkedAt = Date.now();
       updateState.status = 'idle';
+      updateState.phase = updateState.hasUpdate
+        ? (sameDownloadedPackage ? UPDATE_PHASES.READY : UPDATE_PHASES.AVAILABLE)
+        : UPDATE_PHASES.IDLE;
+      updateState.errorCode = null;
+      updateState.lastCheckError = null;
+      updateState.rollbackAttempted = false;
+      updateState.rollbackSucceeded = false;
+      if (!updateState.hasUpdate || !sameDownloadedPackage) updateState.jobId = crypto.randomUUID();
       if (!updateState.hasUpdate) {
         updateState.message = '已是最新版本';
       } else if (!selectedAsset) {
         updateState.message = '发现新版本 v' + latest + ' 但没有适用于当前版本和平台的安装包';
+      } else if (sameDownloadedPackage) {
+        updateState.message = '安装包已就绪 校验通过';
       } else {
         updateState.message = '发现新版本 v' + latest;
       }
       try { fs.writeFileSync(UPDATE_CHECK_CACHE, JSON.stringify(updateCachePayload())); } catch (_) {}
+      if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
       log(`[update] 检查完成: source=${updateState.source} latest=${latest} hasUpdate=${updateState.hasUpdate} asset=${updateState.assetName || 'none'} mode=${updateState.updateMode} (current=${DAEMON_VERSION})`);
       updateDebug('check-result', {
         source: updateState.source,
@@ -2055,6 +2499,7 @@ function checkUpdateWindows(force) {
     .catch((error) => {
       updateState.status = 'idle';
       updateState.error = error.message;
+      updateState.lastCheckError = error.message;
       updateState.message = '检查更新失败';
       log(`[update] 检查失败: ${error.message}`);
       updateDebug('check-error', { error: error.message });
@@ -2065,8 +2510,12 @@ function checkUpdateWindows(force) {
         updateState.hasUpdate = compareVersions(updateState.latest, DAEMON_VERSION) > 0;
         updateState.message = updateState.hasUpdate ? '发现新版本 v' + updateState.latest : '检查更新失败';
       }
+      updateState.phase = updateState.hasUpdate
+        ? (updateState.downloaded && updateState.verified && updateState.packagePath ? UPDATE_PHASES.READY : UPDATE_PHASES.AVAILABLE)
+        : UPDATE_PHASES.IDLE;
       // 失败也要落盘：否则本次产生的 404 冷却在 daemon 重启后丢失，又会重打已知无效的源。
       try { fs.writeFileSync(UPDATE_CHECK_CACHE, JSON.stringify(updateCachePayload())); } catch (_) {}
+      if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
       return updateState;
     })
     .finally(() => { updateCheckPromise = null; });
@@ -2503,7 +2952,9 @@ async function downloadUpdateWindowsInternal() {
 
   try {
     updateState.status = 'downloading';
+    updateState.phase = 'downloading';
     updateState.message = '正在下载校验文件';
+    if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
     updateDebug('download-start', {
       assetName,
       assetUrl: updateState.dmgUrl,
@@ -2524,7 +2975,15 @@ async function downloadUpdateWindowsInternal() {
     if (checksumsUrls.length) {
       try {
         const fetched = await downloadChecksumsMap(checksumsTemp, checksumsUrls, assetName);
-        expectedSha = fetched.map[assetName];
+        const checksumSha = fetched.map[assetName];
+        // 发布清单里的 SHA-256 与已缓存哈希是权威值：SHA256SUMS 只用于补齐缺失摘要，
+        // 不一致时保留权威值并留下诊断记录，不能用它覆盖清单校验值。
+        if (!expectedSha) {
+          expectedSha = checksumSha;
+        } else if (checksumSha && expectedSha !== checksumSha) {
+          log('[update] SHA256SUMS 与发布清单/缓存哈希不一致 以清单哈希为准');
+          updateDebug('checksum-manifest-mismatch', { assetName, manifestSha: expectedSha, sumsSha: checksumSha });
+        }
         if (checksumsUrls.length > 1) {
           updateDebug('checksums-source', { url: fetched.url, candidates: checksumsUrls.length });
         }
@@ -2584,8 +3043,9 @@ async function downloadUpdateWindowsInternal() {
     };
     if (partialBytes() <= 0) dropPartial();
 
-    if (fs.existsSync(finalPath) && shaOfFile(finalPath)) {
-      expectedSha = shaOfFile(finalPath);
+    const cachedFinalSha = fs.existsSync(finalPath) ? shaOfFile(finalPath) : null;
+    if (cachedFinalSha) {
+      expectedSha = cachedFinalSha;
       updateState.assetSha256 = expectedSha;
       const size = fs.statSync(finalPath).size;
       updateState.downloaded = true;
@@ -2597,7 +3057,9 @@ async function downloadUpdateWindowsInternal() {
       updateState.downloadRate = 0;
       updateState.etaSeconds = 0;
       updateState.status = 'idle';
+      updateState.phase = 'ready';
       updateState.message = '安装包已就绪 校验通过';
+      if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
       updateDebug('download-cache-hit', { assetName, size, sha256: expectedSha });
       return finalPath;
     }
@@ -2664,6 +3126,7 @@ async function downloadUpdateWindowsInternal() {
             onResumeReset: (bytes) => log('[update] 服务端未返回 206 丢弃已下载 ' + bytes + ' 字节重下'),
           });
           updateState.status = 'verifying';
+          updateState.phase = 'verifying';
           const downloadedStat = fs.statSync(partPath);
           if (!downloadedStat.isFile() || downloadedStat.size <= 0) {
             throw new Error('下载的安装包为空');
@@ -2704,16 +3167,14 @@ async function downloadUpdateWindowsInternal() {
     }
 
     updateState.status = 'verifying';
+    updateState.phase = 'verifying';
     updateState.progress = 100;
     updateState.message = '校验安装包';
     const stat = fs.statSync(partPath);
     if (!stat.isFile() || stat.size <= 0) {
       throw new Error('下载的安装包为空');
     }
-    if (!shaOfFile(partPath)) {
-      dropPartial();
-      throw new Error('SHA-256 校验失败 已删除损坏的安装包');
-    }
+    // 下载循环退出前已对 partPath 做过完整 SHA-256 校验，这里只做原子改名，避免整包重复读盘。
     try { fs.rmSync(finalPath, { force: true }); } catch (_) {}
     fs.renameSync(partPath, finalPath);
     try { fs.rmSync(partOriginPath, { force: true }); } catch (_) {}
@@ -2727,16 +3188,20 @@ async function downloadUpdateWindowsInternal() {
     updateState.downloadRate = 0;
     updateState.etaSeconds = 0;
     updateState.status = 'idle';
+    updateState.phase = 'ready';
     updateState.message = '安装包已就绪 校验通过';
     log(`[update] 下载并校验完成 ${assetName} sha256=${expectedSha}`);
     updateDebug('download-verified', { assetName, size: stat.size, sha256: expectedSha });
     // 把哈希一起缓存：下次 daemon 重启、或离线取不到 SHA256SUMS 时，
     // 仍能校验已下载的包并直接安装，不用重下 40MB。
     try { fs.writeFileSync(UPDATE_CHECK_CACHE, JSON.stringify(updateCachePayload())); } catch (_) {}
+    if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
     return finalPath;
   } catch (error) {
     updateState.status = 'error';
+    updateState.phase = 'failed';
     updateState.error = error && error.message ? error.message : String(error);
+    updateState.errorCode = 'download-failed';
     updateState.message = '更新包下载或校验失败';
     // 失败时不要假装「什么都没有」：把已保留的字节数报给面板，让用户知道可以续传。
     const kept = partialBytes();
@@ -2747,6 +3212,7 @@ async function downloadUpdateWindowsInternal() {
     }
     log(`[update] 下载失败 ${assetName}: ${updateState.error}`);
     updateDebug('download-error', { assetName, error: updateState.error, keptBytes: kept });
+    if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
     throw error;
   }
 }
@@ -2797,6 +3263,7 @@ const UPDATE_RECEIPT_FIELD_TYPES = {
   retryable: 'boolean',
   manualRequired: 'boolean',
   progressKnown: 'boolean',
+  rollbackAttempted: 'boolean',
   rollbackSucceeded: 'boolean',
 };
 const UPDATE_RECEIPT_STRING_MAX = 2000;
@@ -2851,6 +3318,7 @@ function watchApplyOutcome(attemptId, applyLogPath) {
     // 新版脚本会写 ATTEMPT {...} 结构化回执：优先使用其中的阶段、截止时间与错误码。
     const receipt = sanitizeUpdateReceipt(parseUpdateAttemptReceipts(tail, attemptId));
     if (receipt) {
+      const previousStage = updateState.applyStage;
       updateState.attempt = Object.assign({}, updateState.attempt, receipt);
       if (receipt.stage && updateState.applyStage !== receipt.stage) {
         updateState.applyStage = receipt.stage;
@@ -2858,24 +3326,50 @@ function watchApplyOutcome(attemptId, applyLogPath) {
       }
       if (receipt.status === 'error') {
         clearInterval(timer);
+        const rollbackAttempted = receipt.rollbackAttempted === true || receipt.rollbackSucceeded === true;
+        const rollbackSucceeded = receipt.rollbackSucceeded === true;
+        const failurePhase = rollbackAttempted && rollbackSucceeded
+          ? UPDATE_PHASES.ROLLED_BACK
+          : (rollbackAttempted || receipt.manualRequired === true
+            ? UPDATE_PHASES.MANUAL_REQUIRED
+            : UPDATE_PHASES.FAILED);
+        updateState.attempt = Object.assign({}, updateState.attempt, receipt, {
+          status: 'error',
+          retryable: failurePhase === UPDATE_PHASES.FAILED || receipt.retryable === true,
+          manualRequired: failurePhase === UPDATE_PHASES.MANUAL_REQUIRED,
+        });
         updateState.status = 'error';
+        updateState.phase = failurePhase;
+        updateState.errorCode = receipt.errorCode || null;
+        updateState.rollbackAttempted = rollbackAttempted;
+        updateState.rollbackSucceeded = rollbackSucceeded;
         updateState.error = receipt.error || '安装脚本执行失败';
-        updateState.message = '安装失败 ' + updateState.error;
-        log('[update] apply-update.ps1 报告失败 attempt=' + attemptId + ': ' + updateState.error);
+        updateState.message = failurePhase === UPDATE_PHASES.ROLLED_BACK
+          ? '更新失败 已回滚到 v' + DAEMON_VERSION
+          : '安装失败 ' + updateState.error;
+        persistUpdateJob();
+        log('[update] 安装脚本报告失败 attempt=' + attemptId + ' phase=' + failurePhase + ': ' + updateState.error);
         updateDebug('apply-script-failed', {
           attemptId,
+          phase: failurePhase,
           error: updateState.error,
           errorCode: receipt.errorCode || null,
-          retryable: receipt.retryable,
-          manualRequired: receipt.manualRequired,
+          rollbackAttempted,
+          rollbackSucceeded,
+          retryable: updateState.attempt.retryable,
+          manualRequired: updateState.attempt.manualRequired,
         });
         return;
       }
       if (receipt.status === 'done') {
         clearInterval(timer);
         updateState.applyStage = 'done';
+        persistUpdateJob();
         updateDebug('apply-script-done', { attemptId });
         return;
+      }
+      if (receipt.status === 'installing' && receipt.stage && receipt.stage !== previousStage) {
+        persistUpdateJob();
       }
     }
     if (tail.includes('FAILED attempt=' + attemptId)) {
@@ -2883,9 +3377,12 @@ function watchApplyOutcome(attemptId, applyLogPath) {
       const line = tail.split(/\r?\n/).reverse().find((item) => item.includes('FAILED attempt=' + attemptId)) || '';
       const reason = (line.split('error=')[1] || '').trim() || '安装脚本执行失败';
       updateState.status = 'error';
+      updateState.phase = UPDATE_PHASES.FAILED;
+      updateState.errorCode = 'install-failed';
       updateState.error = reason;
       updateState.message = '安装失败 ' + reason;
-      log('[update] apply-update.ps1 报告失败 attempt=' + attemptId + ': ' + reason);
+      persistUpdateJob();
+      log('[update] 安装脚本报告失败 attempt=' + attemptId + ': ' + reason);
       updateDebug('apply-script-failed', { attemptId, error: reason });
       return;
     }
@@ -2994,9 +3491,12 @@ function armInstallingWatchdog(attemptId, timeoutMs, applyLogPath) {
         // 如果始终没有回执，下一次 apply 会因进程不存在而自动解除拦截。
         updateState.scriptStillRunning = { attemptId, since: Date.now(), graceMs: APPLY_SCRIPT_GRACE_MS };
         updateState.status = 'error';
+        updateState.phase = UPDATE_PHASES.MANUAL_REQUIRED;
+        updateState.errorCode = 'no-receipt';
         updateState.message = '安装脚本未能启动';
         updateState.error = '安装脚本未能启动 可能被安全软件拦截 请将 WorkDaddy 加入安全软件白名单后重试 '
           + '或手动运行更新目录中的安装包 ' + (updateState.packagePath || UPDATE_DIR);
+        persistUpdateJob();
         log('[update] 安装脚本未能启动 attempt=' + attemptId);
         updateDebug('apply-never-started', { attemptId, elapsedMs: elapsed });
         return;
@@ -3028,9 +3528,12 @@ function armInstallingWatchdog(attemptId, timeoutMs, applyLogPath) {
         stage: updateState.applyStage || undefined,
       });
       updateState.status = 'error';
+      updateState.phase = UPDATE_PHASES.MANUAL_REQUIRED;
+      updateState.errorCode = 'script-still-running';
       updateState.message = '安装脚本仍在运行 需手动处理';
       updateState.error = '安装脚本超过截止时间后仍存活 面板已停止等待 请查看安装日志或手动结束该进程后再重试';
       updateState.scriptStillRunning = { attemptId, since: Date.now(), graceMs: APPLY_SCRIPT_GRACE_MS };
+      persistUpdateJob();
       log('[update] 安装脚本越过宽限仍未结束 attempt=' + attemptId);
       updateDebug('apply-script-still-running-timeout', { attemptId, graceMs: APPLY_SCRIPT_GRACE_MS });
       return;
@@ -3041,13 +3544,27 @@ function armInstallingWatchdog(attemptId, timeoutMs, applyLogPath) {
       stage: updateState.applyStage || undefined,
     });
     updateState.status = 'error';
+    updateState.phase = UPDATE_PHASES.FAILED;
+    updateState.errorCode = 'timeout';
     updateState.message = '安装超时';
     updateState.error = '安装脚本在 ' + Math.round(limit / 1000)
       + ' 秒内没有完成 可能被安全软件拦截 请查看安装日志或手动运行安装包';
+    persistUpdateJob();
     log('[update] 安装超时 attempt=' + attemptId);
     updateDebug('apply-timeout', { attemptId, limitMs: limit });
   }, 5000);
   if (timer.unref) timer.unref();
+}
+
+function markApplyPreflightFailure(errorMessage, messageText, errorCode) {
+  updateState.status = 'error';
+  updateState.phase = UPDATE_PHASES.FAILED;
+  updateState.error = errorMessage;
+  updateState.errorCode = errorCode || 'preflight-error';
+  updateState.message = messageText || '无法开始安装';
+  updateState.rollbackAttempted = false;
+  updateState.rollbackSucceeded = false;
+  try { persistUpdateJob(); } catch (_) {}
 }
 
 async function applyUpdateWindowsInternal() {
@@ -3095,16 +3612,12 @@ async function applyUpdateWindowsInternal() {
     restoreDownloadedUpdateState();
   }
   if (!updateState.downloaded || !updateState.verified || !updateState.packagePath) {
-    updateState.status = 'error';
-    updateState.error = '尚未下载并校验更新包 请先点击立即更新完成下载后再安装';
-    updateState.message = '更新包未通过校验';
+    markApplyPreflightFailure('尚未下载并校验更新包 请先点击立即更新完成下载后再安装', '更新包未通过校验', 'not-ready');
     throw new Error(updateState.error);
   }
   const packagePath = path.resolve(updateState.packagePath);
   if (!/\.(exe|zip)$/i.test(packagePath) || !fs.existsSync(packagePath)) {
-    updateState.status = 'error';
-    updateState.error = '已校验的更新包不存在或已被删除 请重新点击立即更新下载';
-    updateState.message = '更新包不存在';
+    markApplyPreflightFailure('已校验的更新包不存在或已被删除 请重新点击立即更新下载', '更新包不存在', 'package-missing');
     throw new Error(updateState.error);
   }
   // 安装前复核哈希：拿不到可信摘要就不安装。下载侧已强制要求 SHA-256、
@@ -3114,31 +3627,23 @@ async function applyUpdateWindowsInternal() {
     ? String(updateState.assetSha256).trim().toLowerCase()
     : null;
   if (!expectedSha) {
-    updateState.status = 'error';
-    updateState.error = '安装包缺少可信的 SHA-256 校验值 已停止安装';
-    updateState.message = '更新包缺少完整性校验';
+    markApplyPreflightFailure('安装包缺少可信的 SHA-256 校验值 已停止安装', '更新包缺少完整性校验', 'integrity-error');
     throw new Error(updateState.error);
   }
   if (!verifySha256(packagePath, expectedSha)) {
-    updateState.status = 'error';
-    updateState.error = '安装前复核 SHA-256 失败 已停止安装';
-    updateState.message = '更新包校验失败';
+    markApplyPreflightFailure('安装前复核 SHA-256 失败 已停止安装', '更新包校验失败', 'integrity-error');
     throw new Error(updateState.error);
   }
   const runtimeMode = updateState.updateMode === 'runtime';
   if (runtimeMode && !/\.zip$/i.test(packagePath)) {
-    updateState.status = 'error';
-    updateState.error = '轻量更新包格式无效 已停止安装';
-    updateState.message = '更新包格式无效';
+    markApplyPreflightFailure('轻量更新包格式无效 已停止安装', '更新包格式无效', 'integrity-error');
     throw new Error(updateState.error);
   }
   // 复用安装目录内已有的 apply-update.ps1：停止 watchdog/客户端、替换文件、
   // 启动新版并验证，失败时回滚。daemon 不直接剪切安装目录。
   const scriptPath = path.join(WORKDADDY_DIR_WIN, 'scripts', 'apply-update.ps1');
   if (!fs.existsSync(scriptPath)) {
-    updateState.status = 'error';
-    updateState.error = '安装目录缺少 apply-update.ps1 无法启动更新 请重新安装客户端后再试 更新包仍在更新目录 可手动运行';
-    updateState.message = '无法启动更新脚本';
+    markApplyPreflightFailure('安装目录缺少 apply-update.ps1 无法启动更新 请重新安装客户端后再试 更新包仍在更新目录 可手动运行', '无法启动更新脚本', 'preflight-error');
     throw new Error(updateState.error);
   }
   const attempt = {
@@ -3166,8 +3671,14 @@ async function applyUpdateWindowsInternal() {
   });
   writeUpdateAttempt(attempt);
   updateState.status = 'installing';
+  updateState.phase = UPDATE_PHASES.APPLYING;
   updateState.message = '正在安装新版本';
   updateState.error = null;
+  updateState.errorCode = null;
+  updateState.rollbackAttempted = false;
+  updateState.rollbackSucceeded = false;
+  ensureUpdateJobId();
+  persistUpdateJob();
   updateDebug('apply-start', {
     attemptId: attempt.id,
     fromVersion: DAEMON_VERSION,
@@ -3187,8 +3698,12 @@ async function applyUpdateWindowsInternal() {
     attempt.error = error.message;
     writeUpdateAttempt(attempt);
     updateState.status = 'error';
+    updateState.phase = UPDATE_PHASES.FAILED;
+    updateState.errorCode = 'process-enumeration';
     updateState.message = '无法确认客户端进程状态 已停止安装';
     updateState.error = error.message;
+    updateState.attempt = failUpdateAttempt(updateState.attempt, error, { errorCode: 'unknown', stage: 'precheck' });
+    persistUpdateJob();
     updateDebug('apply-error', {
       attemptId: attempt.id, stage: 'process-enumeration', error: error.message,
     });
@@ -3236,8 +3751,12 @@ async function applyUpdateWindowsInternal() {
       attempt.error = error.message;
       writeUpdateAttempt(attempt);
       updateState.status = 'error';
+      updateState.phase = UPDATE_PHASES.FAILED;
+      updateState.errorCode = 'spawn-error';
       updateState.message = '无法启动更新脚本';
       updateState.error = error.message;
+      updateState.attempt = failUpdateAttempt(updateState.attempt, error, { errorCode: 'spawn-error', stage: 'precheck' });
+      persistUpdateJob();
       updateDebug('apply-error', { attemptId: attempt.id, error: error.message });
       reject(error);
     });
@@ -3346,21 +3865,29 @@ function makeCnbMirrorRelease(rel) {
   };
 }
 
-function applyMirrorCandidates(source, release, orderIndex) {
-  const primary = applyManifestCandidate(
-    source,
-    release,
-    makeUpdateCandidate(source, release, orderIndex + 1)
-  );
-  if (!source || source.id !== 'github') return Promise.resolve([primary]);
+async function applyMirrorCandidates(source, release, orderIndex) {
+  const primaryCandidate = makeUpdateCandidate(source, release, orderIndex + 1);
+  if (!source || source.id !== 'github') {
+    return [await applyManifestCandidate(source, release, primaryCandidate)];
+  }
   const cnbRelease = makeCnbMirrorRelease(release);
-  if (!cnbRelease) return Promise.resolve([primary]);
-  const mirror = applyManifestCandidate(
-    UPDATE_CNB_SOURCE,
-    cnbRelease,
-    makeUpdateCandidate(UPDATE_CNB_SOURCE, cnbRelease, orderIndex)
-  );
-  return Promise.all([mirror, primary]);
+  if (!cnbRelease) {
+    return [await applyManifestCandidate(source, release, primaryCandidate)];
+  }
+  const mirrorCandidate = makeUpdateCandidate(UPDATE_CNB_SOURCE, cnbRelease, orderIndex);
+  // 清单只拉取一次并同时用于 GitHub / CNB 两个候选：优先 CNB（国内主下载源），
+  // 失败再回退 GitHub。避免原来两个候选各自请求一次清单、且被较慢一侧拖住检查结果。
+  let manifest = null;
+  try { manifest = await fetchUpdateManifest(UPDATE_CNB_SOURCE, cnbRelease); } catch (_) { manifest = null; }
+  if (!manifest) {
+    try { manifest = await fetchUpdateManifest(source, release); } catch (_) { manifest = null; }
+  }
+  const hint = { fetched: true, manifest };
+  const [mirror, primary] = await Promise.all([
+    applyManifestCandidate(UPDATE_CNB_SOURCE, cnbRelease, mirrorCandidate, hint),
+    applyManifestCandidate(source, release, primaryCandidate, hint),
+  ]);
+  return [mirror, primary];
 }
 
 // 清单文件很小，但 Release 资产地址会 302 到对象存储；每一跳都重新按
@@ -3438,9 +3965,10 @@ async function fetchUpdateManifest(source, rel) {
 
 // 清单优先的候选补充：有清单时按 profile/平台/架构直接取资产名、体积与 SHA-256，
 // 不再要求资产名符合任何正则；清单缺失则保留 makeUpdateCandidate 的前缀匹配结果。
-async function applyManifestCandidate(source, rel, candidate) {
+async function applyManifestCandidate(source, rel, candidate, manifestHint) {
   if (!candidate) return candidate;
-  const manifest = await fetchUpdateManifest(source, rel);
+  const fetchedBefore = !!(manifestHint && manifestHint.fetched === true);
+  const manifest = fetchedBefore ? manifestHint.manifest : await fetchUpdateManifest(source, rel);
   if (!manifest) return candidate;
   const resolved = resolveReleaseAsset(rel, {
     profileId: PROFILE.id,
@@ -3510,8 +4038,10 @@ function checkUpdate(force) {
     return Promise.resolve(updateState);
   }
   updateState.status = 'checking';
+  updateState.phase = UPDATE_PHASES.CHECKING;
   updateState.message = '正在检查更新';
   updateState.error = null;
+  updateState.errorCode = null;
   updateState.lastCheckAttemptAt = Date.now();
   const order = updateSourceOrder();
   updateDebug('check-start', { force: !!force, current: DAEMON_VERSION, sources: order.map((s) => s.id) });
@@ -3542,6 +4072,9 @@ function checkUpdate(force) {
           // 所有源都 404：清掉旧缓存里的“新版本”，避免红点常亮/下载必 404。
           updateState.latest = DAEMON_VERSION;
           updateState.hasUpdate = false;
+          updateState.jobId = null;
+          updateState.rollbackAttempted = false;
+          updateState.rollbackSucceeded = false;
           updateState.dmgUrl = null;
           updateState.dmgSize = 0;
           updateState.assetName = null;
@@ -3554,9 +4087,13 @@ function checkUpdate(force) {
           updateState.notes = '';
           updateState.checkedAt = Date.now();
           updateState.status = 'idle';
+          updateState.phase = UPDATE_PHASES.IDLE;
           updateState.error = null;
+          updateState.errorCode = null;
+          updateState.lastCheckError = null;
           updateState.message = '已是最新版本';
           try { fs.writeFileSync(UPDATE_CHECK_CACHE, JSON.stringify(updateCachePayload())); } catch (_) {}
+          if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
           log('[update] 所有更新源均暂无 Release 按已是最新版本处理');
           updateDebug('check-no-release', { sources: order.map((source) => source.id) });
           return updateState;
@@ -3586,9 +4123,19 @@ function checkUpdate(force) {
       updateState.mirrors = selectedAsset ? buildUpdateMirrors(candidates, selectedCandidate, selectedAsset) : [];
       updateState.checkedAt = Date.now();
       updateState.status = 'idle';
-      updateState.message = updateState.hasUpdate ? '发现新版本 v' + latestCandidate.latest : '已是最新版本';
+      const readyPackage = updateState.hasUpdate && updateState.downloaded && updateState.verified && !!updateState.packagePath;
+      updateState.phase = updateState.hasUpdate
+        ? (readyPackage ? UPDATE_PHASES.READY : UPDATE_PHASES.AVAILABLE)
+        : UPDATE_PHASES.IDLE;
+      updateState.errorCode = null;
+      updateState.lastCheckError = null;
+      updateState.rollbackAttempted = false;
+      updateState.rollbackSucceeded = false;
+      if (!readyPackage) updateState.jobId = crypto.randomUUID();
+      updateState.message = updateState.hasUpdate ? (readyPackage ? '安装包已就绪 校验通过' : '发现新版本 v' + latestCandidate.latest) : '已是最新版本';
       // 缓存发布信息（含成功的更新源），不缓存依赖当前运行版本的判断结果。
       try { fs.writeFileSync(UPDATE_CHECK_CACHE, JSON.stringify(updateCachePayload())); } catch (_) {}
+      if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
       log(`[update] 检查完成: source=${updateState.source} latest=${latestCandidate.latest} hasUpdate=${updateState.hasUpdate} (current=${DAEMON_VERSION})`);
       updateDebug('check-result', { source: updateState.source, current: DAEMON_VERSION, latest: latestCandidate.latest, hasUpdate: updateState.hasUpdate, assetName: updateState.assetName, assetSize: updateState.dmgSize, assetSha256: updateState.dmgSha256 });
       return updateState;
@@ -3596,6 +4143,7 @@ function checkUpdate(force) {
     .catch((e) => {
       updateState.status = 'idle';
       updateState.error = e.message;
+      updateState.lastCheckError = e.message;
       updateState.message = '检查更新失败';
       log(`[update] 检查失败: ${e.message}`);
       updateDebug('check-error', { error: e.message });
@@ -3617,8 +4165,12 @@ function checkUpdate(force) {
         updateState.releaseUrl = releasePageUrlOf(c.releaseUrl, updateState.source);
         updateState.message = updateState.hasUpdate ? '发现新版本 v' + cachedLatest : '已是最新版本';
       } catch (_) {}
+      updateState.phase = updateState.hasUpdate
+        ? (updateState.downloaded && updateState.verified && updateState.packagePath ? UPDATE_PHASES.READY : UPDATE_PHASES.AVAILABLE)
+        : UPDATE_PHASES.IDLE;
       // 失败时也持久化冷却信息，避免 daemon 重启后重打已知无效的源。
       try { fs.writeFileSync(UPDATE_CHECK_CACHE, JSON.stringify(updateCachePayload())); } catch (_) {}
+      if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
       return updateState;
     })
     .finally(() => { updateCheckPromise = null; });
@@ -3702,8 +4254,11 @@ async function downloadUpdateInternal() {
     // 发布资产未被截断、污染或错误关联版本。
     const error = new Error('发布未提供可信的 SHA-256 已停止更新');
     updateState.status = 'error';
+    updateState.phase = UPDATE_PHASES.FAILED;
+    updateState.errorCode = 'integrity-error';
     updateState.error = error.message;
     updateState.message = '安装包缺少完整性校验 已停止更新';
+    persistUpdateJob();
     updateDebug('download-error', { stage: 'preflight', error: error.message, target: path.basename(target) });
     return Promise.reject(error);
   }
@@ -3711,13 +4266,16 @@ async function downloadUpdateInternal() {
     const checked = await validateUpdateArtifact(target, expectSha);
     if (checked.ok) {
       updateState.downloaded = true;
+      updateState.verified = true;
       updateState.progress = 100;
       updateState.downloadedBytes = fs.statSync(target).size;
       updateState.totalBytes = updateState.downloadedBytes;
       updateState.downloadRate = 0;
       updateState.etaSeconds = 0;
       updateState.status = 'idle';
+      updateState.phase = UPDATE_PHASES.READY;
       updateState.message = '安装包已就绪';
+      persistUpdateJob();
       updateDebug('download-cache-hit', { target: path.basename(target), size: updateState.downloadedBytes });
       return Promise.resolve(target);
     }
@@ -3725,8 +4283,10 @@ async function downloadUpdateInternal() {
     try { fs.unlinkSync(target); } catch (_) {}
   }
   updateState.status = 'downloading';
+  updateState.phase = UPDATE_PHASES.DOWNLOADING;
   updateState.progress = 0;
   updateState.message = '正在下载安装包';
+  persistUpdateJob();
   const mirrors = updateDownloadMirrors(path.basename(String(updateState.assetName || '')));
   const downloadUrls = mirrors.map((item) => item.url).filter(Boolean);
   if (!downloadUrls.includes(updateState.dmgUrl)) downloadUrls.unshift(updateState.dmgUrl);
@@ -3749,6 +4309,7 @@ async function downloadUpdateInternal() {
       try {
         // 所有平台共用同一个下载器：逐跳白名单、最多 5 次重定向、Range 续传、
         // 无数据停滞超时、响应头与流式写入双重 500MB 上限都在这里统一执行。
+        let lastProgressDebugAt = 0;
         const result = await downloadUrlToFile(url, tempTarget, {
           maxBytes: UPDATE_MAX_DOWNLOAD_BYTES,
           resume: true,
@@ -3756,7 +4317,11 @@ async function downloadUpdateInternal() {
             updateState.downloadedBytes = received;
             updateState.totalBytes = total || updateState.dmgSize || 0;
             updateState.progress = total ? Math.min(99, Math.round((received / total) * 100)) : updateState.progress;
-            updateDebug('download-progress', { progress: updateState.progress, downloadedBytes: received, totalBytes: total, target: path.basename(target) });
+            const nowMs = Date.now();
+            if (nowMs - lastProgressDebugAt >= 1000) {
+              lastProgressDebugAt = nowMs;
+              updateDebug('download-progress', { progress: updateState.progress, downloadedBytes: received, totalBytes: total, target: path.basename(target) });
+            }
           },
         });
         size = Number(result && result.size) || (fs.existsSync(tempTarget) ? fs.statSync(tempTarget).size : 0);
@@ -3773,13 +4338,17 @@ async function downloadUpdateInternal() {
     if (lastError) throw lastError;
     updateState.progress = 100;
     updateState.status = 'verifying';
+    updateState.phase = UPDATE_PHASES.VERIFYING;
     updateState.message = '校验安装包';
     const checked = await validateUpdateArtifact(tempTarget, expectSha);
     if (!checked.ok) {
       try { fs.unlinkSync(tempTarget); } catch (_) {}
       updateState.status = 'error';
+      updateState.phase = UPDATE_PHASES.FAILED;
+      updateState.errorCode = 'integrity-error';
       updateState.error = checked.reason;
       updateState.message = '安装包校验失败 已删除损坏包';
+      persistUpdateJob();
       log(`[update] 下载失败 stage=verify target=${path.basename(target)}: ${checked.reason}`);
       throw new Error(checked.reason);
     }
@@ -3789,20 +4358,27 @@ async function downloadUpdateInternal() {
       throw new Error('安装包落盘失败: ' + error.message);
     }
     updateState.downloaded = true;
+    updateState.verified = true;
+    updateState.packagePath = target;
     updateState.status = 'idle';
+    updateState.phase = UPDATE_PHASES.READY;
     updateState.downloadedBytes = checked.size || size;
     updateState.totalBytes = updateState.downloadedBytes;
     updateState.downloadRate = 0;
     updateState.etaSeconds = 0;
     updateState.message = '安装包已就绪 校验通过';
+    persistUpdateJob();
     log(`[update] 下载完成 ${target} sha256=${checked.digest}`);
     updateDebug('download-verified', { target: path.basename(target), size, sha256: checked.digest });
     return target;
   } catch (error) {
     try { fs.unlinkSync(tempTarget); } catch (_) {}
     updateState.status = 'error';
+    updateState.phase = UPDATE_PHASES.FAILED;
+    updateState.errorCode = 'download-failed';
     updateState.error = error && error.message ? error.message : String(error);
     updateState.message = '下载安装包失败';
+    persistUpdateJob();
     log(`[update] 下载失败 stage=stream target=${path.basename(target)}: ${updateState.error}`);
     updateDebug('download-error', { stage: 'stream', error: updateState.error, target: path.basename(target), tempTarget: path.basename(tempTarget) });
     throw error;
@@ -4480,20 +5056,10 @@ function extractAppFromDmg(dmgPath) {
   }));
 }
 
-// 安装：macOS 继续使用 apply-update.sh；Windows 打开已校验的可见 Setup.exe，
-// 由 Inno Setup 确认 WorkBuddy 已退出、替换文件并启动新版。
+// 安装：Windows 统一走 update-core.js 的 applyUpdateWindows()（apply-update.ps1）；
+// macOS 使用 apply-update.sh，Linux 使用 apply-update-linux.sh。
 function applyUpdate() {
   if (IS_WIN) return applyUpdateWindows();
-  if (updateState.status === 'installer-opened' && updateState.attemptId) {
-    updateDebug('installer-already-open', { attemptId: updateState.attemptId, assetName: updateState.assetName });
-    return Promise.resolve({
-      ok: true,
-      opened: true,
-      alreadyOpen: true,
-      status: 'installer-opened',
-      message: '安装程序已打开 请到任务栏选择安装窗口完成安装',
-    });
-  }
   if (updateApplyPromise) return updateApplyPromise;
   updateApplyPromise = applyUpdateOnce().finally(() => {
     updateApplyPromise = null;
@@ -4503,7 +5069,6 @@ function applyUpdate() {
 
 // 安装前置校验同样走流式 SHA-256（异步），保持返回 Promise 的既有语义。
 async function applyUpdateOnce() {
-  if (IS_PORTABLE_WIN) return Promise.reject(new Error('便携版不能运行安装式更新 请手动下载新版 ZIP'));
   if (!updateState.downloaded) {
     // daemon 重启后内存态丢失：先从磁盘恢复已校验的安装包。
     restoreDownloadedUpdateState();
@@ -4513,8 +5078,12 @@ async function applyUpdateOnce() {
     return Promise.reject(new Error('尚未下载完成 请先点击立即更新下载后再安装'));
   }
   updateState.status = 'installing';
+  updateState.phase = UPDATE_PHASES.APPLYING;
   updateState.message = '正在安装新版本';
   updateState.error = null;
+  updateState.errorCode = null;
+  updateState.rollbackAttempted = false;
+  updateState.rollbackSucceeded = false;
   const { spawn } = require('child_process');
   const attempt = {
     id: crypto.randomUUID(),
@@ -4528,8 +5097,16 @@ async function applyUpdateOnce() {
     debugLog: UPDATE_DEBUG_LOG,
   };
   updateState.attemptId = attempt.id;
-  updateState.applyStage = null;
+  updateState.applyStage = 'precheck';
+  updateState.attempt = createUpdateAttempt({
+    attemptId: attempt.id,
+    pid: process.pid,
+    timeoutMs: UPDATE_ATTEMPT_TIMEOUT_MS,
+    now: Date.now(),
+  });
+  ensureUpdateJobId();
   writeUpdateAttempt(attempt);
+  persistUpdateJob();
   updateDebug('apply-start', { attemptId: attempt.id, fromVersion: DAEMON_VERSION, targetVersion: updateState.latest, platform: process.platform });
   const applyLog = path.join(UPDATE_DIR, 'apply.log');
   const markAttemptFailure = (error, stage = 'update-script') => {
@@ -4537,75 +5114,22 @@ async function applyUpdateOnce() {
     attempt.finishedAt = new Date().toISOString();
     attempt.error = error && error.message ? error.message : String(error);
     writeUpdateAttempt(attempt);
+    updateState.status = 'error';
+    updateState.phase = UPDATE_PHASES.FAILED;
+    updateState.errorCode = 'preflight-error';
+    updateState.error = attempt.error;
+    if (updateState.attempt) {
+      updateState.attempt = failUpdateAttempt(updateState.attempt, error instanceof Error ? error : new Error(attempt.error), {
+        errorCode: 'unknown',
+        stage: 'precheck',
+      });
+    }
+    persistUpdateJob();
     log('[update] 更新尝试失败 stage=' + stage + ': ' + attempt.error);
     updateDebug('apply-error', { stage, attemptId: attempt.id, targetVersion: updateState.latest, error: attempt.error });
     captureException(error, { stage, extra: { platform: process.platform, attemptId: attempt.id, targetVersion: updateState.latest } }).catch(() => {});
   };
   const markSpawnFailure = (error) => markAttemptFailure(error, 'spawn-error');
-  if (IS_WIN) {
-    const { launchWindowsInstaller } = require('./windows-installer-launch.js');
-    // Windows 更新只负责打开已经过 SHA-256 校验的可见 Setup.exe。
-    // 文件替换、WorkBuddy 退出确认和新版启动全部由 Inno Setup 接管；
-    // daemon/watchdog 在安装器真正开始复制前保持运行，因此 UI 不会失联。
-    const updatePrefix = (packageNameFor(PROFILE.id)) + '-';
-    const packageExt = /\.exe$/i.test(updateState.assetName || '') ? '.exe' : '.zip';
-    const srcPackage = path.join(UPDATE_DIR, updatePrefix + updateState.latest + packageExt);
-    if (!fs.existsSync(srcPackage)) {
-      const error = new Error('缺少已下载的新版本安装包');
-      markAttemptFailure(error, 'preflight-error');
-      return Promise.reject(error);
-    }
-    if (packageExt !== '.exe') {
-      const error = new Error('此历史版本只提供 ZIP 无法使用新的可见安装流程 请从发布页下载 Setup.exe');
-      markAttemptFailure(error, 'unsupported-artifact');
-      return Promise.reject(error);
-    }
-    // 远端资产名是统一后缀名（WorkDaddy-AI-Setup-…）或历史旧名
-    // （WorkDaddy-Setup-… / workdaddy-Setup-…），统一按本产品的前缀白名单核对产品与版本，
-    // 不能写死小写 packageName，否则旧式命名会被误判成别的产品。
-    const expectedSuffix = `Setup-${updateState.latest}.exe`.toLowerCase();
-    const assetNameLower = String(updateState.assetName || '').toLowerCase();
-    // 来自发布清单的安装包由清单按 profile 精确给出，改名后不依赖前缀白名单；
-    // 历史 Release（无清单）继续按前缀白名单核对。
-    const manifestMatch = updateState.assetFromManifest === true && updateState.assetProfileId === PROFILE.id;
-    const matchesProfileAsset = releaseAssetPrefixesFor(PROFILE.id)
-      .some((prefix) => assetNameLower === (prefix + '-' + expectedSuffix).toLowerCase()) || manifestMatch;
-    if (!matchesProfileAsset) {
-      const error = new Error('安装包名称与目标 profile 或版本不一致');
-      markAttemptFailure(error, 'artifact-identity');
-      return Promise.reject(error);
-    }
-    attempt.sourcePackage = srcPackage;
-    attempt.assetName = updateState.assetName;
-    writeUpdateAttempt(attempt);
-    updateDebug('installer-open', { attemptId: attempt.id, sourcePackage: srcPackage, assetName: updateState.assetName });
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const child = launchWindowsInstaller(srcPackage);
-      child.once('error', (error) => {
-        if (settled) return;
-        settled = true;
-        markSpawnFailure(error);
-        updateState.status = 'error';
-        updateState.message = '无法打开安装程序';
-        updateState.error = error.message;
-        reject(error);
-      });
-      child.once('spawn', () => {
-        if (settled) return;
-        settled = true;
-        child.unref();
-        attempt.status = 'installer-opened';
-        attempt.installerPid = child.pid;
-        attempt.finishedAt = new Date().toISOString();
-        writeUpdateAttempt(attempt);
-        updateState.status = 'installer-opened';
-        updateState.message = '安装程序已打开';
-        updateDebug('installer-opened', { attemptId: attempt.id, pid: child.pid, assetName: updateState.assetName });
-        resolve({ ok: true, opened: true, status: 'installer-opened', message: '安装程序已打开 请到任务栏选择安装窗口完成安装' });
-      });
-    });
-  }
   if (IS_LINUX) {
     // Linux：下载阶段只落 .deb，这里复核大小/哈希后交给独立脚本安装。
     // 安装脚本必须先复制到更新目录再执行——dpkg 会替换安装目录里的同名脚本，
@@ -4673,9 +5197,19 @@ async function applyUpdateOnce() {
       child.once('exit', (code) => {
         if (!code) return;
         if (updateState.status !== 'installing') return;
+        const message = `Linux 安装脚本退出码 ${code} 请查看安装日志`;
         updateState.status = 'error';
-        updateState.error = `Linux 安装脚本退出码 ${code} 请查看安装日志`;
+        updateState.phase = UPDATE_PHASES.FAILED;
+        updateState.errorCode = 'script-exit';
+        updateState.error = message;
         updateState.message = 'Linux 安装未完成 旧版本仍在运行 请重试或手动安装';
+        if (updateState.attempt) {
+          updateState.attempt = failUpdateAttempt(updateState.attempt, new Error(message), {
+            errorCode: 'install-failed',
+            stage: updateState.applyStage || undefined,
+          });
+        }
+        persistUpdateJob();
         updateDebug('apply-linux-failed', { attemptId: attempt.id, code, applyLog });
       });
       child.once('spawn', () => {
@@ -4684,7 +5218,10 @@ async function applyUpdateOnce() {
         child.unref();
         attempt.status = 'script-started';
         attempt.scriptPid = child.pid;
+        updateState.scriptSpawnPid = child.pid;
         writeUpdateAttempt(attempt);
+        watchApplyOutcome(attempt.id, applyLog);
+        armInstallingWatchdog(attempt.id, UPDATE_ATTEMPT_TIMEOUT_MS, applyLog);
         updateDebug('apply-linux-spawned', { attemptId: attempt.id, pid: child.pid, scriptPath, applyLog });
         resolve({ ok: true, message: '已启动更新 请在系统授权窗口确认后自动重启' });
       });
@@ -4733,11 +5270,35 @@ async function applyUpdateOnce() {
     log('[update] 执行 apply-update.sh attempt=' + attempt.id + ' src=' + p + ' dst=' + appPath + ' log=' + applyLog);
     updateDebug('apply-script-start', { script: 'apply-update.sh', attemptId: attempt.id, sourceApp: p, targetApp: appPath, applyLog });
     const child = spawn('bash', [scriptPath, p, appPath, String(ACTUAL_PORT), applyLog, attempt.id, PROFILE.id], { detached: true, stdio: 'ignore' });
-    child.once('error', markSpawnFailure);
+    child.once('error', (error) => {
+      markSpawnFailure(error);
+      updateState.message = '无法启动 macOS 安装脚本';
+    });
+    child.once('exit', (code) => {
+      if (!code) return;
+      if (updateState.status !== 'installing') return;
+      const message = `macOS 安装脚本退出码 ${code} 请查看安装日志`;
+      updateState.status = 'error';
+      updateState.phase = UPDATE_PHASES.FAILED;
+      updateState.errorCode = 'script-exit';
+      updateState.error = message;
+      updateState.message = 'macOS 安装未完成 旧版本仍在运行 请重试或手动安装';
+      if (updateState.attempt) {
+        updateState.attempt = failUpdateAttempt(updateState.attempt, new Error(message), {
+          errorCode: 'install-failed',
+          stage: updateState.applyStage || undefined,
+        });
+      }
+      persistUpdateJob();
+      updateDebug('apply-mac-failed', { attemptId: attempt.id, code, applyLog });
+    });
     child.once('spawn', () => {
       attempt.status = 'script-started';
       attempt.scriptPid = child.pid;
+      updateState.scriptSpawnPid = child.pid;
       writeUpdateAttempt(attempt);
+      watchApplyOutcome(attempt.id, applyLog);
+      armInstallingWatchdog(attempt.id, UPDATE_ATTEMPT_TIMEOUT_MS, applyLog);
       log('[update] apply-update.sh 已启动 pid=' + child.pid);
       updateDebug('apply-script-spawned', { script: 'apply-update.sh', attemptId: attempt.id, pid: child.pid });
     });
@@ -4745,9 +5306,12 @@ async function applyUpdateOnce() {
     return { ok: true, message: '已启动更新 正在替换文件并自动重启 请稍候' };
   }).catch((error) => {
     updateState.status = 'error';
+    updateState.phase = UPDATE_PHASES.FAILED;
+    updateState.errorCode = 'preflight-error';
     updateState.error = error.message;
     updateState.message = '安装包版本校验失败';
     if (attempt.status === 'starting') markAttemptFailure(error, 'preflight-error');
+    else persistUpdateJob();
     throw error;
   });
 }
@@ -23880,6 +24444,29 @@ function handleApi(req, res) {
         latest: st.latest,
         hasUpdate: st.hasUpdate,
         status: st.status,
+        phase: inferUpdatePhase(),
+        jobId: st.jobId || null,
+        targetBuildId: st.targetBuildId || null,
+        downloaded: !!st.downloaded,
+        verified: !!st.verified,
+        progress: Number(st.progress) || 0,
+        downloadedBytes: Number(st.downloadedBytes) || 0,
+        totalBytes: Number(st.totalBytes) || 0,
+        downloadRate: Number(st.downloadRate) || 0,
+        etaSeconds: st.etaSeconds == null ? null : Number(st.etaSeconds),
+        applyStage: st.applyStage || null,
+        attemptId: st.attemptId || null,
+        attempt: st.attempt || null,
+        deadlineAt: st.attempt ? st.attempt.deadlineAt : null,
+        stageDeadlineAt: st.attempt ? st.attempt.stageDeadlineAt : null,
+        retryable: st.attempt ? st.attempt.retryable !== false : true,
+        manualRequired: !!(st.attempt && st.attempt.manualRequired) || inferUpdatePhase() === UPDATE_PHASES.MANUAL_REQUIRED,
+        progressKnown: !!(st.attempt && st.attempt.progressKnown),
+        stageProgress: st.attempt ? st.attempt.progress : null,
+        errorCode: st.errorCode || null,
+        lastCheckError: st.lastCheckError || null,
+        rollbackAttempted: !!st.rollbackAttempted,
+        rollbackSucceeded: st.rollbackSucceeded === true,
         releaseUrl: releasePageUrlOf(st.releaseUrl, st.source),
         dmgUrl: st.dmgUrl,
         dmgSize: st.dmgSize,
@@ -23906,9 +24493,17 @@ function handleApi(req, res) {
       pid: process.pid,
       startedAt: DAEMON_STARTED_AT,
       status: updateState.status,
+      phase: inferUpdatePhase(),
+      jobId: updateState.jobId || null,
+      targetVersion: updateState.latest || null,
+      targetBuildId: updateState.targetBuildId || null,
       progress: updateState.progress,
       message: updateState.message,
       error: updateState.error || null,
+      errorCode: updateState.errorCode || null,
+      lastCheckError: updateState.lastCheckError || null,
+      rollbackAttempted: !!updateState.rollbackAttempted,
+      rollbackSucceeded: updateState.rollbackSucceeded === true,
       latest: updateState.latest,
       hasUpdate: updateState.hasUpdate,
       source: updateState.source || null,
@@ -23934,7 +24529,7 @@ function handleApi(req, res) {
       deadlineAt: updateState.attempt ? updateState.attempt.deadlineAt : null,
       stageDeadlineAt: updateState.attempt ? updateState.attempt.stageDeadlineAt : null,
       retryable: updateState.attempt ? updateState.attempt.retryable !== false : true,
-      manualRequired: !!(updateState.attempt && updateState.attempt.manualRequired),
+      manualRequired: !!(updateState.attempt && updateState.attempt.manualRequired) || inferUpdatePhase() === UPDATE_PHASES.MANUAL_REQUIRED,
       progressKnown: !!(updateState.attempt && updateState.attempt.progressKnown),
       stageProgress: updateState.attempt ? updateState.attempt.progress : null,
     };
@@ -23952,7 +24547,10 @@ function handleApi(req, res) {
       if (!updateState.error) updateState.error = e.message;
       if (updateState.status !== 'error') {
         updateState.status = 'error';
+        updateState.phase = UPDATE_PHASES.FAILED;
+        updateState.errorCode = updateState.errorCode || 'download-failed';
         updateState.message = '下载失败';
+        if (typeof persistUpdateJob === 'function') { try { persistUpdateJob(); } catch (_) {} }
       }
     });
     return json(res, 202, {
@@ -23971,6 +24569,7 @@ function handleApi(req, res) {
         ok: false,
         error: e.message,
         status: updateState.status,
+        phase: inferUpdatePhase(),
         attemptId: updateState.attemptId,
         releaseUrl: releasePageUrlOf(updateState.releaseUrl, updateState.source),
         applyLog: path.join(UPDATE_DIR, 'apply.log'),
@@ -25497,8 +26096,14 @@ scanAutomationAgentInbox();
 // 便携版同样要检查：旧逻辑用 !IS_PORTABLE_WIN 关掉了整个定时器，便携用户永远
 // 看不到红点，只能靠自己想起来点「检查更新」。安装形态只影响选包（Setup/Portable/Runtime）。
 try { removeStaleUpdatePartials(UPDATE_DIR); } catch (_) {}
+// 先对账上次更新任务（升级成功/回滚/安装中断），再清理历史安装包与过期回滚包。
+try { reconcileUpdateJobOnStartup(); } catch (error) { log('[update] 启动对账失败: ' + (error && error.message || error)); }
+try { cleanupCompletedUpdateArtifacts(); } catch (_) {}
 setTimeout(() => { checkUpdate(false).catch(() => {}); }, 8000);
-updateTimer = setInterval(() => { checkUpdate(false).catch(() => {}); }, UPDATE_CHECK_INTERVAL);
+// 缓存检查由 checkUpdate 内部按 checkedAt 的 6 小时 TTL 控制；定时器用较短周期轮询，
+// 保证到期后几分钟内真正发起检查，而不是因为启动检查耗时导致 6 小时整点被跳过。
+const UPDATE_CHECK_TICK = 10 * 60 * 1000;
+updateTimer = setInterval(() => { checkUpdate(false).catch(() => {}); }, UPDATE_CHECK_TICK);
 updateTimer.unref && updateTimer.unref();
 process.on('SIGTERM', () => {
   try { daemonExitIntent.writeIntent(DATA_DIR, 'stop', { signal: 'SIGTERM' }); } catch (_) {}

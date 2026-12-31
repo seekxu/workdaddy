@@ -390,7 +390,7 @@ const BUILD_RUNTIME_FILES = [
   'session-pin-sync.js', 'session-dirty.js', 'session-quarantine.js', 'session-ops.js',
   'session-delete-cleanup.js', 'session-db-snapshot.js',
   'secure-transfer.js', 'session-transfer.js',
-  'windows-process-boundary.js', 'windows-installer-launch.js',
+  'windows-process-boundary.js',
   'workbuddy-compat.js', 'inject.js', 'standalone-app.js', 'standalone-window.js', 'daddy-ui.css',
   'theme-text-shadow.js', 'wallpaper-rotation.js',
   'credit-segments.js',

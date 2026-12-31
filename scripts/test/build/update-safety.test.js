@@ -248,8 +248,8 @@ test('watchdog 宽限 10 分钟且回滚阶段不提前判失败', () => {
 
 test('恢复与安装前核对安装包身份，缺可信 SHA-256 拒绝安装', () => {
   assert.match(daemon, /const matchesProfile = releaseAssetPrefixesFor\(PROFILE\.id\)/);
-  assert.match(daemon, /const matchesProfileAsset = releaseAssetPrefixesFor\(PROFILE\.id\)/);
   assert.match(daemon, /linuxDebPrefixesFor\(PROFILE\.id\)\.some\(/);
+  assert.match(daemon, /if \(IS_WIN\) return applyUpdateWindows\(\);/, 'Windows 安装统一走 applyUpdateWindows 单一路径');
   assert.match(daemon, /semverCompare\(cachedLatest, DAEMON_VERSION\) <= 0\) return false;/, '恢复包版本必须高于当前版本');
   assert.doesNotMatch(daemon, /updatePrefix \+ `Setup-/, '安装前核对不能写死小写包名前缀');
   assert.doesNotMatch(daemon, /GITEE_REPO|gitee\.com/);

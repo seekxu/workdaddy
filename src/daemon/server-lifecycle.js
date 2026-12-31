@@ -1174,8 +1174,14 @@ scanAutomationAgentInbox();
 // 便携版同样要检查：旧逻辑用 !IS_PORTABLE_WIN 关掉了整个定时器，便携用户永远
 // 看不到红点，只能靠自己想起来点「检查更新」。安装形态只影响选包（Setup/Portable/Runtime）。
 try { removeStaleUpdatePartials(UPDATE_DIR); } catch (_) {}
+// 先对账上次更新任务（升级成功/回滚/安装中断），再清理历史安装包与过期回滚包。
+try { reconcileUpdateJobOnStartup(); } catch (error) { log('[update] 启动对账失败: ' + (error && error.message || error)); }
+try { cleanupCompletedUpdateArtifacts(); } catch (_) {}
 setTimeout(() => { checkUpdate(false).catch(() => {}); }, 8000);
-updateTimer = setInterval(() => { checkUpdate(false).catch(() => {}); }, UPDATE_CHECK_INTERVAL);
+// 缓存检查由 checkUpdate 内部按 checkedAt 的 6 小时 TTL 控制；定时器用较短周期轮询，
+// 保证到期后几分钟内真正发起检查，而不是因为启动检查耗时导致 6 小时整点被跳过。
+const UPDATE_CHECK_TICK = 10 * 60 * 1000;
+updateTimer = setInterval(() => { checkUpdate(false).catch(() => {}); }, UPDATE_CHECK_TICK);
 updateTimer.unref && updateTimer.unref();
 process.on('SIGTERM', () => {
   try { daemonExitIntent.writeIntent(DATA_DIR, 'stop', { signal: 'SIGTERM' }); } catch (_) {}

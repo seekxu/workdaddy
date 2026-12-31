@@ -108,9 +108,41 @@ exec >>"$LOG" 2>&1
 
 timestamp() { date -u '+%FT%TZ'; }
 log() { printf '[apply-linux] %s %s\n' "$(timestamp)" "$*"; }
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
+  printf '%s' "$s"
+}
+CURRENT_STAGE="precheck"
+ROLLBACK_ATTEMPTED="false"
+ROLLBACK_SUCCEEDED="false"
+write_attempt_receipt() {
+  local status="$1" stage="$2" error_text="${3:-}" error_code="${4:-}"
+  local error_json="null" code_json="null" retryable="true" manual="false"
+  if [ -n "$error_text" ]; then error_json="\"$(json_escape "$error_text")\""; fi
+  if [ -n "$error_code" ]; then code_json="\"$(json_escape "$error_code")\""; fi
+  if [ "$status" = "error" ] && [ "$ROLLBACK_ATTEMPTED" = "true" ] && [ "$ROLLBACK_SUCCEEDED" != "true" ]; then
+    manual="true"; retryable="false"
+  fi
+  if [ "$status" = "done" ]; then retryable="false"; fi
+  local now
+  now="$(timestamp)"
+  printf '[apply-linux] ATTEMPT {"attemptId":"%s","status":"%s","stage":"%s","stageStartedAt":"%s","pid":%s,"error":%s,"errorCode":%s,"retryable":%s,"manualRequired":%s,"rollbackAttempted":%s,"rollbackSucceeded":%s,"finishedAt":"%s"}\n' \
+    "$(json_escape "$ATTEMPT_ID")" "$status" "$stage" "$now" "$$" "$error_json" "$code_json" "$retryable" "$manual" "$ROLLBACK_ATTEMPTED" "$ROLLBACK_SUCCEEDED" "$now"
+}
+set_stage() {
+  CURRENT_STAGE="$1"
+  printf '[apply-linux] STAGE %s attempt=%s\n' "$1" "$ATTEMPT_ID"
+  write_attempt_receipt "installing" "$1"
+}
 fail() {
   local code="${2:-1}"
   log "FAILED code=$code message=$1"
+  write_attempt_receipt "error" "$CURRENT_STAGE" "$1" "${3:-install-failed}"
   exit "$code"
 }
 
@@ -143,6 +175,7 @@ verify_deb_digest() {
   return 0
 }
 
+write_attempt_receipt "installing" "$CURRENT_STAGE"
 log "start attempt=$ATTEMPT_ID deb=$DEB profile=$PROFILE data=$DATA_DIR port=$UI_PORT scripts=$SCRIPTS_DIR"
 [ -f "$DEB" ] || fail "安装包不存在: $DEB" 10
 DPKG_BIN="$(resolve_system_bin dpkg)"
@@ -251,9 +284,11 @@ if [ -n "$DEB_PACKAGE" ] && command -v dpkg-query >/dev/null 2>&1; then
   PREVIOUS_VERSION="$(dpkg-query --showformat='${Version}' --show "$DEB_PACKAGE" 2>/dev/null || true)"
 fi
 [ -n "$PREVIOUS_VERSION" ] && log "当前已安装版本=$PREVIOUS_VERSION"
-verify_deb_digest || fail "安装包 SHA-256 与下载校验值不一致，已停止安装" 12
+verify_deb_digest || fail "安装包 SHA-256 与下载校验值不一致，已停止安装" 12 integrity-error
+set_stage "backup"
 backup_current_install || true
 
+set_stage "install"
 install_deb
 INSTALL_RC=$?
 if [ "$INSTALL_RC" = "2" ]; then
@@ -264,6 +299,7 @@ if [ "$INSTALL_RC" != "0" ]; then
 fi
 
 # 安装已成功，旧 daemon 仍在用旧文件运行；现在才停止它并切换到新版本。
+set_stage "restart"
 stop_daemon
 
 DEB_VERSION="$(dpkg-deb --field "$DEB" Version 2>/dev/null || true)"
@@ -328,21 +364,34 @@ wait_daemon_version() {
   return 1
 }
 
+set_stage "verify"
 start_daemon
 if wait_daemon_version "${DEB_VERSION:-}" "新版 daemon" 45; then
+  CURRENT_STAGE="done"
+  printf '[apply-linux] STAGE done attempt=%s\n' "$ATTEMPT_ID"
+  write_attempt_receipt "done" "done"
+  # 更新成功，回滚包不再需要，避免每次升级在 update/ 目录累积一份 tar.gz。
+  try_remove_rollback_tar() { rm -f -- "$ROLLBACK_TAR" 2>/dev/null || true; }
+  try_remove_rollback_tar
   log "done attempt=$ATTEMPT_ID version=$DEB_VERSION"
   exit 0
 fi
 
 # 新版 45 秒未就绪：恢复旧文件并重新拉起旧 daemon，避免客户端停留在不可用状态。
 log "新版 daemon 45 秒内未就绪，开始回滚"
+ROLLBACK_ATTEMPTED="true"
+CURRENT_STAGE="rollback"
+printf '[apply-linux] STAGE rollback attempt=%s\n' "$ATTEMPT_ID"
+write_attempt_receipt "installing" "rollback"
 if restore_previous_install; then
   stop_daemon
   start_daemon
   if wait_daemon_version "$PREVIOUS_VERSION" "旧版 daemon" 45; then
+    ROLLBACK_SUCCEEDED="true"
+    write_attempt_receipt "error" "rollback" "更新失败，已回滚到版本 $PREVIOUS_VERSION" "install-failed"
     log "已回滚到版本 $PREVIOUS_VERSION 并恢复运行"
     exit 25
   fi
-  fail "回滚后旧版 daemon 仍未就绪，请查看 $DATA_DIR/daemon.log；备份保留在 $ROLLBACK_TAR" 26
+  fail "回滚后旧版 daemon 仍未就绪，请查看 $DATA_DIR/daemon.log；备份保留在 $ROLLBACK_TAR" 26 rollback-failed
 fi
-fail "新版 daemon 45 秒内未就绪，且回滚失败/不可用，请查看 $DATA_DIR/daemon.log" 24
+fail "新版 daemon 45 秒内未就绪，且回滚失败/不可用，请查看 $DATA_DIR/daemon.log" 24 rollback-failed

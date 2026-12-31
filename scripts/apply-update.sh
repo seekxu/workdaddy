@@ -16,18 +16,52 @@ exec >>"$LOG" 2>&1
 
 timestamp() { date -u '+%FT%TZ'; }
 log() { printf '[apply] %s %s\n' "$(timestamp)" "$*"; }
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
+  printf '%s' "$s"
+}
+CURRENT_STAGE="precheck"
+ROLLBACK_ATTEMPTED="false"
+ROLLBACK_SUCCEEDED="false"
+write_attempt_receipt() {
+  local status="$1" stage="$2" error_text="${3:-}" error_code="${4:-}"
+  local error_json="null" code_json="null" retryable="true" manual="false"
+  if [ -n "$error_text" ]; then error_json="\"$(json_escape "$error_text")\""; fi
+  if [ -n "$error_code" ]; then code_json="\"$(json_escape "$error_code")\""; fi
+  if [ "$status" = "error" ] && [ "$manual" = "false" ] && [ "$ROLLBACK_ATTEMPTED" = "true" ] && [ "$ROLLBACK_SUCCEEDED" != "true" ]; then
+    manual="true"; retryable="false"
+  fi
+  if [ "$status" = "done" ]; then retryable="false"; fi
+  local now
+  now="$(timestamp)"
+  printf '[apply] ATTEMPT {"attemptId":"%s","status":"%s","stage":"%s","stageStartedAt":"%s","pid":%s,"error":%s,"errorCode":%s,"retryable":%s,"manualRequired":%s,"rollbackAttempted":%s,"rollbackSucceeded":%s,"finishedAt":"%s"}\n' \
+    "$(json_escape "$ATTEMPT_ID")" "$status" "$stage" "$now" "$$" "$error_json" "$code_json" "$retryable" "$manual" "$ROLLBACK_ATTEMPTED" "$ROLLBACK_SUCCEEDED" "$now"
+}
+set_stage() {
+  CURRENT_STAGE="$1"
+  printf '[apply] STAGE %s attempt=%s\n' "$1" "$ATTEMPT_ID"
+  write_attempt_receipt "installing" "$1"
+}
 fail() {
   local code="${2:-1}"
   log "FAILED code=$code message=$1"
+  write_attempt_receipt "error" "$CURRENT_STAGE" "$1" "${3:-install-failed}"
   exit "$code"
 }
 on_unhandled_error() {
   local code="$?"
   log "FAILED code=$code command=${BASH_COMMAND:-unknown}"
+  write_attempt_receipt "error" "$CURRENT_STAGE" "command failed: ${BASH_COMMAND:-unknown}" "install-failed"
   exit "$code"
 }
 trap on_unhandled_error ERR
 
+write_attempt_receipt "installing" "$CURRENT_STAGE"
 log "start attempt=$ATTEMPT_ID src=$SRC_APP dst=$APP_PATH port=$UI_PORT pid=$$"
 [ -d "$SRC_APP" ] || fail "源应用不存在: $SRC_APP" 10
 [ -f "$SRC_APP/Contents/Info.plist" ] || fail "源应用缺少 Contents/Info.plist" 11
@@ -36,6 +70,7 @@ log "start attempt=$ATTEMPT_ID src=$SRC_APP dst=$APP_PATH port=$UI_PORT pid=$$"
 SRC_DAEMON_VERSION="$(grep -o "const DAEMON_VERSION = '[^']*'" "$SRC_APP/Contents/Resources/scripts/daemon.js" | head -1 || true)"
 log "source daemon version=$SRC_DAEMON_VERSION profile=$PROFILE"
 
+set_stage "stop"
 # KeepAlive/launchd 是异步的；先停服务，再只终止当前 WorkDaddy app 的 daemon。
 UID_NUM="$(id -u)"
 launchctl bootout "gui/$UID_NUM/$LABEL" 2>&1 || log "launchctl bootout 返回非零（可能本来未注册）"
@@ -85,6 +120,7 @@ if [ "$PORT_READY" != "1" ]; then
   fail "旧 daemon 未退出" 20
 fi
 
+set_stage "backup"
 OLD_PATH="${APP_PATH}.old"
 rm -rf "$OLD_PATH"
 if [ -e "$APP_PATH" ]; then
@@ -93,18 +129,30 @@ fi
 
 rollback() {
   local code="${1:-30}"
+  ROLLBACK_ATTEMPTED="true"
+  CURRENT_STAGE="rollback"
+  printf '[apply] STAGE rollback attempt=%s\n' "$ATTEMPT_ID"
+  write_attempt_receipt "installing" "rollback"
   log "开始回滚 code=$code"
   stop_daemons
+  local restored="false"
   rm -rf "$APP_PATH" || true
   if [ -e "$OLD_PATH" ]; then
-    mv "$OLD_PATH" "$APP_PATH" || log "回滚失败: $OLD_PATH -> $APP_PATH"
+    if mv "$OLD_PATH" "$APP_PATH"; then restored="true"; else log "回滚失败: $OLD_PATH -> $APP_PATH"; fi
   fi
-  if [ -x "$APP_PATH/Contents/MacOS/launcher" ]; then
-    open -n "$APP_PATH" || log "回滚后启动旧应用失败"
+  if [ "$restored" = "true" ] && [ -x "$APP_PATH/Contents/MacOS/launcher" ]; then
+    if open -n "$APP_PATH"; then
+      ROLLBACK_SUCCEEDED="true"
+    else
+      log "回滚后启动旧应用失败"
+    fi
   fi
+  write_attempt_receipt "error" "rollback" "更新失败，已回滚旧版本 (code=$code)" "install-failed"
+  log "FAILED code=$code message=更新失败，已回滚旧版本"
   exit "$code"
 }
 
+set_stage "copy"
 mkdir -p "$(dirname "$APP_PATH")"
 cp -R "$SRC_APP" "$APP_PATH" || rollback 22
 chmod -R u+rwX "$APP_PATH" || rollback 23
@@ -134,9 +182,11 @@ log "target daemon version=$TARGET_DAEMON_VERSION"
 [ -f "$APP_PATH/Contents/Resources/scripts/daemon.js" ] || rollback 25
 [ -x "$APP_PATH/Contents/MacOS/launcher" ] || rollback 26
 
+set_stage "restart"
 # open 只负责派发应用，随后必须验证新的 daemon 真的回来了；不能把 open 返回 0 当作更新成功。
 open -n "$APP_PATH" || rollback 27
 log "已派发新版应用，等待 daemon 端口恢复"
+set_stage "verify"
 READY=0
 TARGET_VERSION_VALUE="$(printf '%s' "$TARGET_DAEMON_VERSION" | sed -n "s/.*'\([^']*\)'.*/\1/p" || true)"
 for i in $(seq 1 45); do
@@ -157,5 +207,8 @@ if [ "$READY" != "1" ]; then
   rollback 28
 fi
 
+CURRENT_STAGE="done"
+printf '[apply] STAGE done attempt=%s\n' "$ATTEMPT_ID"
+write_attempt_receipt "done" "done"
 log "done attempt=$ATTEMPT_ID app=$APP_PATH"
 exit 0
